@@ -1,0 +1,16 @@
+# ISWAT souleu_aia_adjusted, PLUTO 4.4-patch2-AD
+eos = "ideal"
+mu = 0.60
+gamma = 1.6666666666666667
+hydrogen_fraction = 0.74
+helium_fraction = 0.26
+periodic = [false, false, false]
+# response_dir = "/path/to/bifrost_proto/resources/instrument_responses"
+
+[units]
+length = 1.0e8
+density = 1.0e-7
+velocity = 1.0e6
+
+[storage_units]
+dbl = "code"

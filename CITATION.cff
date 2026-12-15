@@ -1,0 +1,8 @@
+cff-version: 1.2.0
+message: "If you use PLUTO Proto, please cite this software and the PLUTO and instrument references relevant to your work."
+title: "PLUTO Proto"
+type: software
+authors:
+  - family-names: "Nóbrega-Siverio"
+    given-names: "Daniel"
+license: BSD-3-Clause

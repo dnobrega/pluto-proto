@@ -1,0 +1,346 @@
+"""Public reader and analysis API."""
+
+import re
+from functools import cached_property
+from operator import index
+from pathlib import Path
+
+import numpy as np
+
+from .diagnostics import Evaluation
+from .io.binary import BinaryIndex
+from .mesh import AXES, CartesianMesh, location_axis
+from .operators import derivative_stencil
+from .registry import QUANTITIES, Quantity, canonical
+from .selection import Samples, Selection, copy_scaled
+from .units import RunConfig, unit_label
+
+_RESPONSE = re.compile(r"aia\d{2,3}|eui\d{3}|xrt_[a-z]+")
+
+
+class PlutoData:
+    """Read and analyze a static Cartesian PLUTO run."""
+
+    def __init__(self, folder=".", *, format=None, config=None, memory_mib=256):
+        root = Path(folder).expanduser().resolve()
+        if format not in (None, "dbl", "flt"):
+            raise ValueError("format must be 'dbl' or 'flt'")
+        formats = (format,) if format else ("dbl", "flt")
+        for candidate in (root, root / "output"):
+            if not (candidate / "grid.out").is_file():
+                continue
+            detected = next(
+                (ext for ext in formats if (candidate / f"{ext}.out").is_file()), None
+            )
+            if detected is not None:
+                break
+        else:
+            names = " or ".join(f"{ext}.out" for ext in formats)
+            raise FileNotFoundError(
+                f"{root}: expected grid.out and {names} here or in output/"
+            )
+        if not np.isfinite(memory_mib) or memory_mib <= 0:
+            raise ValueError("memory_mib must be finite and positive")
+        self.folder = candidate
+        self.format = detected
+        self.config = RunConfig.load(root, config)
+        self.mesh = CartesianMesh.read(self.folder / "grid.out")
+        self._binary = BinaryIndex(self.folder, self.format, self.mesh)
+        self._memory = int(memory_mib * 2**20)
+        self._responses = {}
+
+    @property
+    def shape(self):
+        return self.mesh.shape
+
+    @property
+    def announced_snaps(self):
+        """Snapshot IDs present in complete descriptor rows."""
+        return sorted(self._binary.records())
+
+    @property
+    def snaps(self):
+        """Snapshot IDs with all referenced files present at the expected sizes."""
+        return sorted(
+            key
+            for key, record in self._binary.records().items()
+            if record.unavailable() is None
+        )
+
+    def _snapshot(self, snap):
+        if snap is None:
+            available = self.snaps
+            if not available:
+                raise FileNotFoundError(
+                    f"{self.folder}: no complete {self.format} snapshots"
+                )
+            snap = available[-1]
+        try:
+            number = index(snap)
+        except TypeError:
+            raise TypeError("snap must be an integer snapshot ID") from None
+        record = self._binary.records().get(number)
+        if record is None:
+            raise KeyError(
+                f"Snapshot {number} is absent from {self._binary.descriptor.name}"
+            )
+        status = record.unavailable()
+        if status is not None:
+            raise OSError(f"Snapshot {number} is incomplete: {status}")
+        return record
+
+    def _coordinate(self, axis, *, faces, units):
+        scale = self.config.units.convert("length", "code", units)
+        values = (self.mesh.faces if faces else self.mesh.centers)[axis]
+        return values * scale  # Always a new array, so callers can modify it.
+
+    def get_x(self, *, units="solar"):
+        return self._coordinate(0, faces=False, units=units)
+
+    def get_y(self, *, units="solar"):
+        return self._coordinate(1, faces=False, units=units)
+
+    def get_z(self, *, units="solar"):
+        return self._coordinate(2, faces=False, units=units)
+
+    def get_xf(self, *, units="solar"):
+        return self._coordinate(0, faces=True, units=units)
+
+    def get_yf(self, *, units="solar"):
+        return self._coordinate(1, faces=True, units=units)
+
+    def get_zf(self, *, units="solar"):
+        return self._coordinate(2, faces=True, units=units)
+
+    def get_grid(self, *, location="center", units="solar"):
+        normal = location_axis(location)
+        return tuple(
+            self._coordinate(i, faces=i == normal, units=units) for i in range(3)
+        )
+
+    def get_t(self, snap, *, units="solar"):
+        return self._snapshot(snap).time * self.config.units.convert(
+            "time", "code", units
+        )
+
+    def _spec(self, name, snapshot):
+        spec = QUANTITIES.get(name)
+        if spec is not None:
+            return spec
+        if name in snapshot.blocks:
+            return Quantity(
+                "Native PLUTO output field",
+                None,
+                snapshot.blocks[name].location,
+                (name,),
+            )
+        if self._is_response(name):
+            return Quantity(f"Local {name.upper()} emissivity", "emissivity")
+        raise KeyError(f"Unknown variable {name!r} for snapshot {snapshot.number}")
+
+    def variables(self, query=None, *, snap=None):
+        """List registered recipes and output fields, optionally matching a search string."""
+        snapshot = self._snapshot(snap)
+        names = set(QUANTITIES) | {
+            canonical(name, snapshot.blocks) for name in snapshot.blocks
+        }
+        if self.config.response_dir is not None:
+            names.update(
+                p.name
+                for p in Path(self.config.response_dir).glob("*")
+                if p.is_dir() and self._is_response(p.name)
+            )
+        if query is None:
+            return sorted(names)
+        query = query.lower()
+        return sorted(
+            name
+            for name in names
+            if query in name or query in self._spec(name, snapshot).description.lower()
+        )
+
+    def get_location(self, var, snap=None):
+        snapshot = self._snapshot(snap)
+        return self._spec(canonical(var, snapshot.blocks), snapshot).location
+
+    def get_units(self, var, *, snap=None, units="solar"):
+        snapshot = self._snapshot(snap)
+        spec = self._spec(canonical(var, snapshot.blocks), snapshot)
+        if spec.unit is None:
+            storage = self.config.storage_units.get(snapshot.format, "code")
+            if units != storage:
+                raise ValueError(
+                    f"The units of {var!r} are unknown; use units={storage!r}"
+                )
+            return storage
+        return unit_label(spec.unit, units)
+
+    def info(self, var, snap=None, *, units=None):
+        snapshot = self._snapshot(snap)
+        name = canonical(var, snapshot.blocks)
+        spec = self._spec(name, snapshot)
+        raw = next(
+            (snapshot.blocks[key] for key in spec.raw if key in snapshot.blocks), None
+        )
+        source = raw.name if raw is not None else "derived"
+        if units is None:
+            units = (
+                self.config.storage_units.get(snapshot.format, "code")
+                if spec.unit is None
+                else "solar"
+            )
+        if raw is None and name in ("b_x", "b_y", "b_z"):
+            face = snapshot.blocks.get(f"bx{AXES.index(name[-1]) + 1}s")
+            if face is not None:
+                source = f"centered from {face.name}"
+        return {
+            "name": name,
+            "description": spec.description,
+            "location": spec.location,
+            "shape": self.mesh.location_shape(spec.location),
+            "source": source,
+            "units": self.get_units(name, snap=snapshot.number, units=units),
+            "storage_dtype": raw.dtype.str if raw is not None else None,
+            "calculation_dtype": "float64" if raw is None else None,
+            "default_dtype": "float32",
+        }
+
+    @cached_property
+    def _stencils(self):
+        return tuple(
+            derivative_stencil(
+                self.mesh.centers[i],
+                self.mesh.faces[i][-1] - self.mesh.faces[i][0]
+                if self.config.periodic[i]
+                else None,
+            )
+            for i in range(3)
+        )
+
+    def _selection(self, location, physical, indexes, method, coord_units):
+        if method not in ("nearest", "linear"):
+            raise ValueError("method must be 'nearest' or 'linear'")
+        scale = (
+            self.config.units.convert("length", coord_units, "code")
+            if any(coord is not None for coord in physical)
+            else 1.0
+        )
+        displayed_scale = (
+            self.config.units.convert("length", "code", coord_units)
+            if any(isinstance(coord, slice) for coord in physical)
+            else 1.0
+        )
+        grid = self.mesh.coordinates(location)
+        return Selection(
+            tuple(
+                Samples.build(p, i, a, e, method, scale, displayed_scale)
+                for p, i, a, e in zip(physical, indexes, grid, self.mesh.faces)
+            )
+        )
+
+    def get_var(
+        self,
+        var,
+        snap=None,
+        *,
+        x=None,
+        y=None,
+        z=None,
+        ix=None,
+        iy=None,
+        iz=None,
+        units="solar",
+        coord_units="solar",
+        dtype="float32",
+        method="nearest",
+        centered=False,
+        out=None,
+    ):
+        """Read a field, cut or ROI in (x, y, z) order. Scalars remove their axes."""
+        snapshot = self._snapshot(snap)
+        field = canonical(var, snapshot.blocks)
+        spec = self._spec(field, snapshot)
+        normal = location_axis(spec.location) if centered else None
+        location = spec.location if normal is None else "center"
+        selection = self._selection(
+            location, (x, y, z), (ix, iy, iz), method, coord_units
+        )
+        ctx = Evaluation(self, snapshot)
+        raw = ctx.raw(spec.raw) if normal is None else None
+        view_key = selection.view_key
+        source_units = ctx.storage if raw is not None else "code"
+
+        if dtype == "native":
+            if (
+                raw is None
+                or out is not None
+                or units != source_units
+                or view_key is None
+            ):
+                raise ValueError(
+                    "dtype='native' requires a stored field, storage units and a basic selection"
+                )
+            view = ctx.maps.field(raw)[view_key]
+            return view.squeeze(axis=selection.squeeze) if selection.squeeze else view
+
+        output_dtype = np.dtype(dtype)
+        if output_dtype not in (np.dtype("f4"), np.dtype("f8")):
+            raise ValueError("dtype must be float32, float64 or native")
+        if out is None:
+            destination = np.empty(selection.shape, dtype=output_dtype, order="F")
+        else:
+            if (
+                not isinstance(out, np.ndarray)
+                or out.shape != selection.shape
+                or out.dtype != output_dtype
+                or not out.flags.writeable
+            ):
+                raise ValueError(
+                    f"out must be a writable {output_dtype} array of shape {selection.shape}"
+                )
+            destination = out
+        expanded = np.expand_dims(destination, axis=selection.squeeze)
+        factor = self.config.units.convert(spec.unit, source_units, units)
+
+        if raw is not None and view_key is not None:
+            copy_scaled(ctx.maps.field(raw)[view_key], expanded, factor)
+        else:
+            for tile, box in selection.chunks(max(1, self._memory // 256)):
+                if raw is not None:
+                    values = ctx.maps.field(raw)[box]
+                elif normal is not None:
+                    values = ctx.center_faces(normal, box)
+                elif self._is_response(field):
+                    values = self._local_response(field, ctx, box)
+                else:
+                    values = ctx.value(field, box)
+                values = selection.sample(values, tile, box)
+                copy_scaled(values, expanded[tile], factor)
+        return destination[()] if out is None and destination.ndim == 0 else destination
+
+    @staticmethod
+    def _is_response(name):
+        return _RESPONSE.fullmatch(name) is not None
+
+    def _local_response(self, field, ctx, box):
+        from .los import emissivity
+
+        return emissivity(self, field, ctx, box)
+
+    def response_info(self, var):
+        """Return the provenance recorded with an instrument response table."""
+        from .los import response
+
+        return response(self, canonical(var)).metadata.copy()
+
+    def integrate_los(self, var, snap=None, **options):
+        """Integrate centered fields along a native Cartesian axis."""
+        from .los import integrate_los
+
+        return integrate_los(self, var, snap, **options)
+
+    def plot(self, var, snap=None, **options):
+        """Plot a cell-centered native cut or integrated image."""
+        from .plotting import plot
+
+        return plot(self, var, snap, **options)

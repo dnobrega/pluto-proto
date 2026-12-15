@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pluto-proto"
+version = "0.1.0.dev0"
+description = "Memory-efficient analysis of Cartesian PLUTO MHD simulations"
+readme = "README.md"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.26"]
+authors = [{name = "Daniel Nóbrega Siverio"}]
+
+[project.optional-dependencies]
+fast = ["numba>=0.60"]
+plot = ["matplotlib>=3.8"]
+test = ["pytest>=8"]
+lint = ["ruff>=0.16"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+extend-exclude = ["build"]

@@ -1,0 +1,207 @@
+"""Evaluate one tile of a snapshot in PLUTO code units."""
+
+import numpy as np
+
+from .io.binary import SnapshotMaps
+from .mesh import AXES
+from .operators import derivative, divergence_ct, face_box
+from .registry import QUANTITIES
+from .selection import box_shape
+from .units import ATOMIC_MASS, BOLTZMANN
+
+
+class Evaluation:
+    def __init__(self, data, snapshot):
+        self.data = data
+        self.config = data.config
+        self.snapshot = snapshot
+        self.maps = SnapshotMaps(snapshot)
+        self.storage = data.config.storage_units.get(snapshot.format, "code")
+
+    def raw(self, candidates):
+        for name in candidates:
+            if name in self.snapshot.blocks:
+                return name
+        return None
+
+    def value(self, name, box):
+        spec = QUANTITIES[name]
+        raw = self.raw(spec.raw)
+        if raw is not None:
+            source = self.maps.field(raw)[box]
+            scale = self.config.units.convert(spec.unit, self.storage, "code")
+            return (
+                source if scale == 1.0 else np.multiply(source, scale, dtype=np.float64)
+            )
+        if name == "tg":
+            return self.temperature(box)
+        if name in ("ne", "nh"):
+            return self.number_density(name, box)
+        if name in ("modu", "modb"):
+            return self.magnitude(name[-1], box)
+        if name in ("eint", "cs", "va", "beta"):
+            return self.thermodynamic(name, box)
+        if name == "divb_ct":
+            for axis in range(self.data.mesh.dimensions):
+                if f"bx{axis + 1}s" not in self.snapshot.blocks:
+                    raise ValueError(
+                        f"divb_ct requires native CT faces along {AXES[axis].upper()}"
+                    )
+            result = divergence_ct(self.maps, self.data.mesh, box)
+            scale = self.config.units.convert("magnetic", self.storage, "code")
+            np.multiply(result, scale, out=result)
+            return result
+        if name in ("divb_center", "divu"):
+            return self.divergence("u" if name == "divu" else "b", box)
+        if name == "vorticity":
+            return self.magnitude("vort", box)
+        if name.startswith(("vort_", "curlb_", "j_")):
+            return self.curl(
+                "u" if name.startswith("vort_") else "b", AXES.index(name[-1]), box
+            )
+        if name.startswith(("jxb_", "sp_")):
+            return self.mhd_vector(name, box)
+        if name.startswith("b_") and not name.endswith("_face"):
+            normal = AXES.index(name[-1])
+            if f"bx{normal + 1}s" in self.snapshot.blocks:
+                return self.center_faces(normal, box)
+        raise KeyError(f"{name!r} is unavailable in snapshot {self.snapshot.number}")
+
+    def center_faces(self, axis, box):
+        lower = self.value(f"b_{AXES[axis]}_face", box)
+        upper = self.value(f"b_{AXES[axis]}_face", face_box(box, axis, high=True))
+        result = np.add(lower, upper, dtype=np.float64)
+        np.multiply(result, 0.5, out=result)
+        return result
+
+    def temperature(self, box):
+        self.config.require_ideal("mu")
+        rho_name, pressure_name = self.raw(("rho",)), self.raw(("prs",))
+        if rho_name is None or pressure_name is None:
+            raise KeyError(
+                "Gas temperature requires rho and prs or a stored temperature"
+            )
+        rho = self.maps.field(rho_name)[box]
+        pressure = self.maps.field(pressure_name)[box]
+        factor = self.config.mu * ATOMIC_MASS / BOLTZMANN
+        if self.storage == "code":
+            factor *= self.config.units._need("velocity") ** 2
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+            result = np.divide(pressure, rho, dtype=np.float64)
+            np.multiply(result, factor, out=result)
+        result[(rho <= 0.0) | (pressure <= 0.0) | ~np.isfinite(result)] = np.nan
+        return result
+
+    def number_density(self, name, box):
+        ne, nh = self.config.ionized_factors()
+        density = self.raw(("rho",))
+        if density is None:
+            raise KeyError("Number densities require rho or stored ne/nh")
+        factor = self.config.units.convert("density", self.storage, "cgs")
+        factor *= ne if name == "ne" else nh
+        return np.multiply(self.maps.field(density)[box], factor, dtype=np.float64)
+
+    def _component_available(self, field, axis):
+        raw = QUANTITIES[f"{field}_{AXES[axis]}"].raw
+        return self.raw(raw) is not None or (
+            field == "b" and f"bx{axis + 1}s" in self.snapshot.blocks
+        )
+
+    def _component(self, field, axis, box):
+        if axis >= self.data.mesh.dimensions and not self._component_available(
+            field, axis
+        ):
+            return 0.0
+        return self.value(f"{field}_{AXES[axis]}", box)
+
+    def _magnitude_components(self, field, box):
+        for axis in range(3):
+            yield (
+                self.value(f"vort_{AXES[axis]}", box)
+                if field == "vort"
+                else self._component(field, axis, box)
+            )
+
+    def magnitude(self, field, box):
+        result = np.zeros(box_shape(box), dtype=np.float64, order="F")
+        work = np.empty_like(result)
+        try:
+            with np.errstate(over="raise", under="raise"):
+                for values in self._magnitude_components(field, box):
+                    np.square(values, dtype=np.float64, out=work)
+                    np.add(result, work, out=result)
+            if np.all(np.isfinite(result)):
+                return np.sqrt(result, out=result)
+        except FloatingPointError:
+            pass
+        # hypot is scaled and preserves the original behavior for inf and NaN.
+        result.fill(0.0)
+        for values in self._magnitude_components(field, box):
+            np.hypot(result, values, out=result)
+        return result
+
+    def thermodynamic(self, name, box):
+        if name in ("eint", "cs"):
+            self.config.require_ideal("gamma")
+            pressure = self.value("pg", box)
+            if name == "eint":
+                return np.divide(pressure, self.config.gamma - 1.0, dtype=np.float64)
+            raw_density = self.value("r", box)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                result = np.divide(pressure, raw_density, dtype=np.float64)
+                result *= self.config.gamma
+                np.sqrt(result, out=result)
+            return np.where((raw_density > 0) & (pressure >= 0), result, np.nan)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            field = self.value("modb", box)
+            if name == "beta":
+                ratio = np.divide(self.value("pg", box), field, dtype=np.float64)
+                ratio /= field
+                ratio *= 2.0
+                return ratio
+            density = self.value("r", box)
+            return np.where(
+                density > 0, field / np.sqrt(density, dtype=np.float64), np.nan
+            )
+
+    def partial(self, field, component, axis, box):
+        if axis >= self.data.mesh.dimensions or (
+            component >= self.data.mesh.dimensions
+            and not self._component_available(field, component)
+        ):
+            return np.zeros(box_shape(box), dtype=np.float64, order="F")
+        name = f"{field}_{AXES[component]}"
+        return derivative(
+            lambda roi: self.value(name, roi), box, axis, self.data._stencils[axis]
+        )
+
+    def divergence(self, field, box):
+        result = self.partial(field, 0, 0, box)
+        for axis in range(1, self.data.mesh.dimensions):
+            result += self.partial(field, axis, axis, box)
+        return result
+
+    def curl(self, field, component, box):
+        j, k = (component + 1) % 3, (component + 2) % 3
+        first = self.partial(field, k, j, box)
+        first -= self.partial(field, j, k, box)
+        return first
+
+    def mhd_vector(self, name, box):
+        axis = AXES.index(name[-1])
+        if name.startswith("jxb_"):
+            j, k = (axis + 1) % 3, (axis + 2) % 3
+            result = self.curl("b", j, box)
+            result *= self._component("b", k, box)
+            result -= self.curl("b", k, box) * self._component("b", j, box)
+            return result
+        field = np.asarray(self._component("b", axis, box), dtype=np.float64)
+        flow = np.asarray(self._component("u", axis, box), dtype=np.float64)
+        result = np.zeros(box_shape(box), dtype=np.float64, order="F")
+        for i in range(3):
+            if i != axis:
+                neighbor = self._component("b", i, box)
+                result += neighbor * (
+                    neighbor * flow - field * self._component("u", i, box)
+                )
+        return result

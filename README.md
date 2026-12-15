@@ -1,0 +1,99 @@
+# PLUTO Proto
+
+Python tools for memory-efficient reading, diagnostics and visualization of static Cartesian PLUTO simulations. The public API follows [Bifrost Proto](https://github.com/dnobrega/bifrost-proto), and its names `e`, `curlu_*`, `modcurlu`, `lf_*` and `sp_ideal_*` select equivalent diagnostics at cell centers. A native output field with one of those names takes precedence.
+
+```bash
+pip install -e '.[fast,plot,test,lint]'
+```
+
+```python
+from pluto_proto import PlutoData
+
+dd = PlutoData()  # Run directory or its output directory
+snap = dd.snaps[-1]
+x = dd.get_x()  # Native cell centers in Mm
+tg = dd.get_var("tg", snap)  # K, float32, (nx, ny, nz)
+tg_xy = dd.get_var("tg", snap, z=2.0, method="linear")
+rho_view = dd.get_var("rho", snap, iz=20, units="code", dtype="native")
+divb = dd.get_var("divb_ct", snap, iz=20)  # G/Mm, arithmetic in float64
+```
+
+`dd.snaps` lists IDs with complete output by file size. `dd.announced_snaps` lists IDs advertised by the descriptor. An actively written, preallocated file can reach its final length before its contents are ready. Analyze finalized output directories or snapshots that the run has published atomically. The reader accepts `.dbl` and `.flt`, both byte orders and both PLUTO binary layouts. When both descriptors exist, `.dbl` is preferred. Pass `format="flt"` to choose single-precision output.
+
+## Run metadata
+
+Physical coordinates and derived quantities use the run's unit scales and EOS. Place a `pluto-proto.toml` beside your run configuration or pass its path as `config=`. Use `config="examples/iswat.toml"` for ISWAT 007 when running from this repository. That profile uses the fully ionized H/He approximation for `ne` and `nh`.
+
+```toml
+eos = "ideal"
+mu = 0.60
+gamma = 1.6666666666666667
+hydrogen_fraction = 0.74
+helium_fraction = 0.26
+periodic = [false, false, false]
+# response_dir = "/path/to/instrument_responses"
+
+[units]
+length = 1.0e8     # cm
+density = 1.0e-7   # g/cm^3
+velocity = 1.0e6   # cm/s
+
+[storage_units]
+dbl = "code"
+flt = "code"       # Set "cgs" if PLUTO wrote this stream in CGS.
+```
+
+The constructor can infer literal unit macros and `EOS` from a local `definitions.h` and paired periodic boundaries from a local `pluto.ini`. Expressions such as `(CONST_mp*1.e9)` and macros defined with several values are ignored, so set those scales in the TOML file. When you open `output/` directly, these three files are also looked up in the run directory above it. It accepts a `RunConfig` object as an alternative to TOML. `units="code"` exposes normalized quantities. Index selections need no coordinate conversion. Physical selections use the independent `coord_units` argument, with `solar` (Mm) by default. `get_var` accepts `x/y/z` in physical coordinates and `ix/iy/iz` in zero-based indices. A scalar removes the selected axis. Physical slices are half-open and select native samples, optionally with a positive stride. For scalar or vector physical coordinates, `method="linear"` interpolates between adjacent samples and extends the nearest sample to the grid edge. With `units="code"`, `tg` remains in kelvin and `ne`/`nh` remain in cm⁻³.
+
+## Precision and topology
+
+- Materialized `get_var()` outputs default to `float32`. `dtype="float64"` requests a double-precision result. `dtype="native"` returns a read-only basic view of a stored field in its storage units. `out=` accepts a writable destination of the selected shape and dtype, including mapped `.npy` arrays.
+- `b_x`, `b_y`, `b_z` refer to centers. `b_x_face`, `b_y_face`, `b_z_face` retain the corresponding `N+1` face axis. `centered=True` averages the two bounding native faces when the requested field lives on faces. `get_xf()`, `get_yf()`, and `get_zf()` return actual cell edges.
+- `divb` is the finite-volume `divb_ct` of the native face field. `divb_center`, `divu`, `curlb_x/y/z` and `vorticity` use pointwise differences on the actual mesh. Near a nonperiodic physical boundary, the diagnostic uses a unilateral stencil. Internal cuts and tiles keep their true neighbours. CT subtracts the original face values in double precision before casting the result.
+- The static mesh keeps three spatial axes, using singleton axes for inactive dimensions. Spatial derivatives along inactive axes are zero. Curvilinear geometries and AMR need their own mesh operators.
+
+## EUV and X-ray synthesis and plots
+
+Set `response_dir` to calibrated response tables, for example the `bifrost_proto/resources/instrument_responses` directory in an existing Bifrost Proto checkout. The AIA channels, `eui174` and the `xrt_*` filters share one format. Each channel directory such as `aia193` needs `logne.npy`, `logt.npy` and `table.npy`, with axes in log10(cm⁻³) and log10(K) and the table ordered `[ne, T]`. The response must use the convention `emissivity = ne * nH * response`. The optional `metadata.json` records calibration and the out-of-range response, which defaults to zero. The table files retain their original attribution and distribution terms. `response_temperature_min` optionally sets a temperature mask in K. Invalid thermodynamic inputs contribute zero to the emission. Bifrost Proto also sets its AIA emissivity to zero below 10⁴ K and below `z = 0`. For the same mask here, set `response_temperature_min = 1.0e4` and limit the path with `bounds` (`los="z"`).
+
+```python
+maps = dd.integrate_los(["aia94", "aia171", "aia193"], snap, los="x")
+hot = dd.integrate_los("aia193", snap, los="z", bounds=(3, 80))
+fig, ax, image = dd.plot("aia193", snap, los="z", cmap="inferno")
+```
+
+LOS integration uses native cell widths and `float64` accumulation. Physical clipping uses the intersection length with each cell. Instrument maps are returned in DN/s/pix. With Numba installed, the `auto` engine uses a parallel kernel for larger instrument calculations. `engine="numpy"` selects the independent array implementation. Set `NUMBA_NUM_THREADS` according to the allocated cores. See [PLAN_PLUTO_PROTO.md](PLAN_PLUTO_PROTO.md) for design and validation milestones.
+
+## Validation and benchmarks
+
+```bash
+ruff check .
+ruff format --check .
+python -m pytest -q
+NUMBA_NUM_THREADS=8 python benchmarks/run.py /path/to/ISWAT/native \
+  --config /path/to/pluto-proto.toml --snap 7 --full \
+  --aia aia94 aia131 aia171 aia193 aia211 aia335
+```
+
+Local validation used the 12 s ISWAT snapshot 007 with a nonuniform `640³` grid and a 23.08 GB `.dbl` file. The temperature cube agreed with an independent binary decoder at 2,048 sampled cells after rounding both results to `float32`. The full native CT residual had an RMS of `5.53 × 10⁻¹¹ G/Mm` and a maximum absolute value of `1.91 × 10⁻⁷ G/Mm`. The residual between the volume integral of the divergence and the net outward flux was `1.82 × 10⁻¹²` in code flux units. A separate `4 × 4 × 640` PLUTO output matched PyPLUTO for `rho`, `prs`, `Bx1`, and `vx3` and for the three coordinate axes.
+
+The AIA check compared 17 rays per channel and axis with SciPy's bilinear interpolator under the same table, abundance and path-length assumptions. EUI HRI 174 and XRT Be-thin were also checked using their calibration tables from Bifrost Proto, a physically clipped LOS, and agreement between the NumPy and Numba engines.
+
+| Workload at `640³` | Output | Peak traced allocation above retained output |
+| --- | ---: | ---: |
+| `get_var("tg", 7)` | 1,000 MiB | 14.9 MiB |
+| `get_var("divb_ct", 7)` | 1,000 MiB | 18.9 MiB |
+| Six-channel AIA LOS-Z | 18.75 MiB | 56.6 MiB |
+
+The six-channel AIA memory measurement used the full ISWAT cube. The table uses Python/NumPy allocation tracing after warming the AIA kernel. Mapped file pages, JIT compilation and native allocations outside the tracer are accounted for separately.
+
+On the same Mac ARM and snapshot, with warmed file pages and eight Numba threads, the patch changed the following measurements. The stride of four applies to each of the three axes.
+
+| Operation | Original | Revised | Original → revised auxiliary memory |
+| --- | ---: | ---: | ---: |
+| `tg`, stride 4 | 1.43 s | 0.075 s | 16.9 → 18.6 MiB |
+| `divu`, stride 4 | 5.32 s | 0.204 s | 35.6 → 39.2 MiB |
+| `modb`, `640 × 640 × 40`, `float64` output | 0.092 s | 0.065 s | 12.5 → 19.6 MiB |
+| Six-channel AIA LOS-Z | 1.93 s | 2.23 s | 206.6 → 56.6 MiB |
+
+The benchmark script reports process RSS and page faults alongside timing, and reports the first call separately from repeat calls.
