@@ -64,6 +64,39 @@ fig, ax, image = dd.plot("aia193", snap, los="z", cmap="inferno")
 
 LOS integration uses native cell widths and `float64` accumulation. Physical clipping uses the intersection length with each cell. Instrument maps are returned in DN/s/pix. With Numba installed, the `auto` engine uses a parallel kernel for larger instrument calculations. `engine="numpy"` selects the independent array implementation. Set `NUMBA_NUM_THREADS` according to the allocated cores. See [PLAN_PLUTO_PROTO.md](PLAN_PLUTO_PROTO.md) for design and validation milestones.
 
+## Bifrost-style figures and movies
+
+`plot()` uses the same variable-specific colormaps and default ranges as Bifrost Proto, including different scales for local emissivities and integrated instrument maps. For example, `tg` uses `turbo` with a logarithmic 10³–2 × 10⁶ K range, `b_z` uses `Greys_r` with a −500–500 G range, and `u_z` uses `bwr_r` with a −10–10 km/s range. Override `cmap`, `norm`, `vmin`, or `vmax` to change the display. `get_plot_preset(var)` exposes the default palette name and a fresh norm. Colorbars default to the top, and the titles show the selected plane and snapshot time.
+
+```python
+dd.plot(
+    "tg",
+    snap,
+    z=2.0,
+    x=slice(-30, 30),
+    contours={"var": "b_z", "levels": [-100, 100], "colors": "white"},
+)
+dd.movie("tg", dd.snaps, z=2.0, fps=12)
+dd.movie("aia171", dd.snaps, los="x", z=slice(0, 60), fps=12)
+dd.movie("b_z", snap, scan="z", z=slice(0, 20), every=4)
+```
+
+Cuts and contour overlays use the native mesh, including stretched cells. A physical slice along the LOS clips the integration path, while slices on the other axes select the displayed region. LOS projections always use bounded tiles. Movies require FFmpeg with `libx264` and are saved under `movies/` in the output directory by default. A movie fixes the normalization after the first frame, reuses the same figure and streams frames directly to FFmpeg. Use `output=` for a custom path and `overwrite=True` to replace an existing MP4.
+
+## Bifrost quantity compatibility
+
+The catalogue recognizes the 248 canonical names and 49 historical aliases in Bifrost Proto 0.1.47. `variables(include_aliases=True)` lists the names. For an individual variable, `info()` reports its location, units and whether a native field is used.
+
+| Family | PLUTO source |
+| --- | --- |
+| Momentum, energies, Mach numbers, velocity projections, field angles, pressure gradients and force terms | Cell-centred calculations on the native mesh. `divb` uses the actual CT faces. |
+| `e_ideal_*`, `sp_ideal_*`, `sp_ideal_emerg_z`, `sp_ideal_shear_z` | The ideal contribution is reconstructed from velocity and magnetic field. `sp_*` uses the exported total electric field when present and retains the ideal fallback on primitive-only outputs. |
+| `eparb`, `eperpb`, `keparb`, `taurec3d`, `taudif3d` | Export the full electric field as `e_x`, `e_y`, `e_z` or `ex`, `ey`, `ez` in the configured storage units. |
+| `tg_eos`, `pg_eos`, `gamma1`, `cs_gamma`, `hpg_hydro` | The configured ideal EOS supplies the thermodynamic values. `hpg_hydro` also requires the gravity magnitude as `gravity` in cm/s². |
+| `qjoule`, `qvisc`, `qthin`, `qspitz`, `qrad`, `qgenrad`, non-equilibrium populations, opacities and `tau500` | Use matching native output fields. Per-mass rates and timescales use these sources where available. |
+
+The plotting presets and labels are adapted from Bifrost Proto. The SunPy notice for the instrument palettes is included in `SUNPY_LICENSE.txt`.
+
 ## Validation and benchmarks
 
 ```bash

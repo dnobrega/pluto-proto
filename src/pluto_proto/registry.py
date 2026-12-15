@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+from .mhd import MHD_RECIPES
+
 
 @dataclass(frozen=True)
 class Quantity:
@@ -9,6 +11,7 @@ class Quantity:
     unit: str | None
     location: str = "center"
     raw: tuple[str, ...] = ()
+    stored_only: bool = False
 
 
 QUANTITIES = {
@@ -42,6 +45,24 @@ ALIASES = {
     "divb": "divb_ct",
 }
 _COMPAT_ALIASES = {"e": "eint", "modcurlu": "vorticity"}
+INSTRUMENTS = (
+    *(f"aia{channel}" for channel in (94, 131, 171, 193, 211, 304, 335)),
+    "eui174",
+    *(
+        "xrt_" + name
+        for name in (
+            "almed",
+            "almesh",
+            "alpoly",
+            "althick",
+            "bemed",
+            "bethick",
+            "bethin",
+            "cpoly",
+            "tipoly",
+        )
+    ),
+)
 
 for _i, _axis in enumerate("xyz", 1):
     QUANTITIES.update(
@@ -73,7 +94,14 @@ for _i, _axis in enumerate("xyz", 1):
                 f"{_axis.upper()} Lorentz force density", "force_density"
             ),
             f"sp_{_axis}": Quantity(
-                f"{_axis.upper()} ideal Poynting flux", "energy_flux"
+                f"{_axis.upper()} Poynting flux (ideal if total electric field is unavailable)",
+                "energy_flux",
+            ),
+            f"e_{_axis}": Quantity(
+                f"{_axis.upper()} total electric field",
+                "electric_field",
+                raw=(f"e_{_axis}", f"e{_axis}"),
+                stored_only=True,
             ),
         }
     )
@@ -91,9 +119,52 @@ for _i, _axis in enumerate("xyz", 1):
         {
             f"curlu_{_axis}": f"vort_{_axis}",
             f"lf_{_axis}": f"jxb_{_axis}",
-            f"sp_ideal_{_axis}": f"sp_{_axis}",
+            f"p{_axis}": f"p_{_axis}",
+            f"e{_axis}": f"e_{_axis}",
+            f"e{_axis}_ideal": f"e_ideal_{_axis}",
+            f"b{_axis}ob": f"bhat_{_axis}",
         }
     )
+
+_COMPAT_ALIASES.update(
+    {
+        "uh": "u_h",
+        "bh": "b_h",
+        "man": "mach_a",
+        "mn": "mach_s",
+        "cs_eos": "cs",
+        "hpg": "hpg_hydro",
+    }
+)
+
+for _name, (_unit, _description, _recipe) in MHD_RECIPES.items():
+    QUANTITIES[_name] = Quantity(_description, _unit, raw=(_name,))
+
+_STORED = {
+    "qjoule": ("energy_rate_density", "Joule heating"),
+    "qvisc": ("energy_rate_density", "Viscous heating"),
+    "qthin": ("energy_rate_density", "Optically thin radiative losses"),
+    "qspitz": ("energy_rate_density", "Spitzer conductive heating or cooling"),
+    "qrad": ("energy_rate_density", "Full radiative heating or cooling"),
+    "qgenrad": ("energy_rate_density", "Generalized radiative heating or cooling"),
+    "hiontg": ("temperature", "Non-equilibrium hydrogen temperature"),
+    "hionne": ("number_density", "Non-equilibrium electron density"),
+    "nh2": ("number_density", "Molecular hydrogen density"),
+    "ne_eos": ("number_density", "Electron density from the run EOS"),
+    "kr": ("opacity", "Rosseland mean opacity"),
+    "kr_eos": ("opacity", "Rosseland mean opacity from the run EOS"),
+    "tau500": ("dimensionless", "Continuum optical depth at 500 nm"),
+    **{
+        f"n{i}": ("number_density", f"Non-equilibrium hydrogen level {i}")
+        for i in range(1, 7)
+    },
+    **{
+        f"nhe{i}": ("number_density", f"Non-equilibrium helium stage {i}")
+        for i in range(1, 4)
+    },
+}
+for _name, (_unit, _description) in _STORED.items():
+    QUANTITIES[_name] = Quantity(_description, _unit, raw=(_name,), stored_only=True)
 
 
 def canonical(name, stored=()):
@@ -101,3 +172,66 @@ def canonical(name, stored=()):
     if name in _COMPAT_ALIASES and name not in stored:
         return _COMPAT_ALIASES[name]
     return ALIASES.get(name, name)
+
+
+_SIGNED_COMPONENTS = (
+    "p",
+    "b",
+    "e",
+    "u",
+    "bhat",
+    "curlb",
+    "j",
+    "uparb",
+    "uperpb",
+    "curlu",
+    "e_ideal",
+    "sp",
+    "sp_ideal",
+    "eparb",
+    "eperpb",
+    "gradpg",
+    "gradpgor",
+    "lf",
+    "lfor",
+)
+_SIGNED_SCALARS = (
+    "qthin",
+    "qspitz",
+    "qrad",
+    "qgenrad",
+    "divb",
+    "uparb",
+    "divu",
+    "sp_ideal_emerg_z",
+    "sp_ideal_shear_z",
+    "eparb",
+    "hpg_grad",
+    "qthinor",
+    "qspitzor",
+    "qrador",
+    "qgenrador",
+    "qpdv",
+    "qpdvor",
+    "qlf",
+    "qlfor",
+)
+ABSOLUTE_SOURCES = {
+    f"abs{name}": name
+    for name in (
+        *_SIGNED_SCALARS,
+        *(f"{stem}_{axis}" for stem in _SIGNED_COMPONENTS for axis in "xyz"),
+    )
+}
+for _name, _source in ABSOLUTE_SOURCES.items():
+    _spec = QUANTITIES[canonical(_source)]
+    QUANTITIES[_name] = Quantity(
+        f"Absolute value of {_source}", _spec.unit, _spec.location, raw=(_name,)
+    )
+for _alias, _target in (*ALIASES.items(), *_COMPAT_ALIASES.items()):
+    if f"abs{_target}" in ABSOLUTE_SOURCES:
+        _COMPAT_ALIASES[f"abs{_alias}"] = f"abs{_target}"
+
+
+def aliases():
+    return ALIASES.keys() | _COMPAT_ALIASES.keys()

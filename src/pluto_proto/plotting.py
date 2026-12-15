@@ -1,11 +1,212 @@
-"""Plot native-grid slices without remeshing."""
+"""Bifrost-style cuts and projections on the native PLUTO mesh."""
 
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .mesh import AXES
+import numpy as np
+
+from .mesh import AXES, location_axis
 from .registry import canonical
+from .units import unit_label
+
+
+@dataclass(frozen=True)
+class Plane:
+    values: np.ndarray
+    edges: tuple
+    centers: tuple
+    axis: int
+    coordinate: float | None
+    bounds: tuple | None
+    name: str
+    units: str
+    spec: object
+    snapshot: object
+
+
+def _selectors(x, y, z, ix, iy, iz, los):
+    physical, indexed = [x, y, z], [ix, iy, iz]
+    fixed = []
+    for i, (coord, index) in enumerate(zip(physical, indexed)):
+        if coord is not None and index is not None:
+            raise ValueError(f"Specify either {AXES[i]} or i{AXES[i]}")
+        value = coord if coord is not None else index
+        if value is not None and not isinstance(value, slice):
+            if np.ndim(value) != 0:
+                raise ValueError("Plot selectors must be scalars or contiguous slices")
+            fixed.append(i)
+    if los is None:
+        if len(fixed) != 1:
+            raise ValueError("Select one scalar cut with x/y/z or ix/iy/iz")
+        axis = fixed[0]
+    else:
+        if fixed or los not in ("x", "y", "z"):
+            raise ValueError(
+                "A LOS projection requires one axis and accepts only slice selectors"
+            )
+        axis = AXES.index(los)
+    return axis, physical, indexed
+
+
+def _region(selection, axis):
+    region = []
+    for i, samples in enumerate(selection.axes):
+        if i == axis:
+            continue
+        key = samples.view_key()
+        if key is None or samples.lower.size == 0 or (key.step or 1) != 1:
+            raise ValueError("Each displayed axis needs a contiguous, nonempty region")
+        region.append(key)
+    return tuple(region)
+
+
+def _projection_bounds(data, axis, physical, indexed, bounds, coord_units):
+    coord, index = physical[axis], indexed[axis]
+    if bounds is not None:
+        if coord is not None or index is not None:
+            raise ValueError("Use either bounds or a slice along the LOS")
+        return tuple(map(float, bounds))
+    if coord is None and index is None:
+        return None
+    faces = data._coordinate(axis, faces=True, units=coord_units)
+    if coord is not None:
+        if coord.step not in (None, 1):
+            raise ValueError("A LOS interval cannot have a stride")
+        return (
+            faces[0] if coord.start is None else float(coord.start),
+            faces[-1] if coord.stop is None else float(coord.stop),
+        )
+    start, stop, step = index.indices(faces.size - 1)
+    if step != 1 or stop <= start:
+        raise ValueError("Select a contiguous, nonempty range of LOS cells")
+    return faces[start], faces[stop]
+
+
+def read_plane(
+    data,
+    var,
+    snap,
+    *,
+    x=None,
+    y=None,
+    z=None,
+    ix=None,
+    iy=None,
+    iz=None,
+    los=None,
+    bounds=None,
+    coord_units="solar",
+    units=None,
+    centered=True,
+    method="nearest",
+    engine="auto",
+):
+    snapshot = data._snapshot(snap)
+    name = canonical(var, snapshot.blocks)
+    spec = data._spec(name, snapshot)
+    if units is None:
+        units = (
+            data.config.storage_units.get(snapshot.format, "code")
+            if spec.unit is None
+            else "solar"
+            if los is None
+            else "cgs"
+        )
+    axis, physical, indexed = _selectors(x, y, z, ix, iy, iz, los)
+    location = "center" if centered or los is not None else spec.location
+    transverse = tuple(i for i in range(3) if i != axis)
+    if los is not None:
+        bounds = _projection_bounds(data, axis, physical, indexed, bounds, coord_units)
+        physical[axis] = indexed[axis] = None
+    elif bounds is not None:
+        raise ValueError("bounds requires a LOS projection")
+    selection = data._selection(location, physical, indexed, method, coord_units)
+    region = _region(selection, axis)
+    samples = data.get_grid(location=location, units=coord_units)
+    coordinate = None
+    if los is None:
+        selectors = dict(zip(("x", "y", "z", "ix", "iy", "iz"), (*physical, *indexed)))
+        values = data.get_var(
+            var,
+            snapshot.number,
+            **selectors,
+            units=units,
+            coord_units=coord_units,
+            method=method,
+            centered=centered,
+        )
+        cut = selection.axes[axis]
+        if cut.upper is None:
+            coordinate = samples[axis][cut.lower[0]]
+        else:
+            w = cut.weight[0]
+            coordinate = (1 - w) * samples[axis][cut.lower[0]] + w * samples[axis][
+                cut.upper[0]
+            ]
+    else:
+        values = data.integrate_los(
+            var,
+            snapshot.number,
+            los=los,
+            bounds=bounds,
+            units=units,
+            coord_units=coord_units,
+            centered=centered,
+            engine=engine,
+            region=region,
+        )
+    if values.ndim != 2:
+        raise ValueError(f"Expected a 2-D plot, got {values.shape}")
+    mesh_edges = data.get_grid(units=coord_units)
+    edges, centers = [], []
+    normal = location_axis(location)
+    for i, part in zip(transverse, region):
+        faces = data._coordinate(i, faces=True, units=coord_units)
+        if i == normal:
+            faces = np.r_[faces[0], mesh_edges[i], faces[-1]]
+        edges.append(faces[part.start : part.stop + 1])
+        centers.append(samples[i][part])
+    return Plane(
+        values,
+        tuple(edges),
+        tuple(centers),
+        axis,
+        coordinate,
+        bounds,
+        name,
+        units,
+        spec,
+        snapshot,
+    )
+
+
+def set_titles(ax, data, plane, coord_units):
+    direction = AXES[plane.axis].upper()
+    position = (
+        f"LOS={direction}"
+        if plane.coordinate is None
+        else f"{direction}={plane.coordinate:.2f} {unit_label('length', coord_units)}"
+    )
+    scales = data.config.units
+    if scales.length is None or scales.velocity is None:
+        time = f"t={plane.snapshot.time:g} code"
+    else:
+        seconds = plane.snapshot.time * scales.convert("time", "code", "solar")
+        time = f"t={seconds / 60:.2f} min"
+    return ax.set_title(position, loc="left"), ax.set_title(time, loc="right")
+
+
+def overlay(ax, data, contours, snap, **read_options):
+    if not isinstance(contours, dict) or not isinstance(contours.get("var"), str):
+        raise TypeError("contours must be a mapping with a 'var' name")
+    options = dict(contours)
+    var = options.pop("var")
+    read_options["centered"] = options.pop("centered", True)
+    read_options["units"] = options.pop("units", read_options.get("units"))
+    plane = read_plane(data, var, snap, **read_options)
+    return ax.contour(*plane.centers, plane.values.T, **options)
 
 
 def plot(
@@ -25,119 +226,173 @@ def plot(
     coord_units="solar",
     bounds=None,
     ax=None,
+    aspect="equal",
+    cbar=True,
+    cbar_position="top",
+    figsize=None,
+    title=True,
+    minor_ticks=True,
+    contours=None,
+    centered=True,
     png=False,
+    dpi=300,
     overwrite=False,
     engine="auto",
+    los_stream=False,
+    low_memory=None,
     **image_options,
 ):
+    """Draw a cut or streamed projection with the Bifrost Proto display presets."""
     import matplotlib.pyplot as plt
+    from matplotlib.ticker import AutoMinorLocator
 
-    snapshot = data._snapshot(snap)
-    snap = snapshot.number
-    normal = [
-        i
-        for i, selectors in enumerate(zip((x, y, z), (ix, iy, iz)))
-        if any(s is not None for s in selectors)
-    ]
-    if los is None:
-        if len(normal) != 1 or bounds is not None:
-            raise ValueError("Select one scalar cut with x/y/z or ix/iy/iz")
-        units = "solar" if units is None else units
-        axis = normal[0]
-        values = data.get_var(
-            var,
-            snap,
-            x=x,
-            y=y,
-            z=z,
-            ix=ix,
-            iy=iy,
-            iz=iz,
-            units=units,
-            coord_units=coord_units,
-            method=method,
-            centered=True,
-        )
-        label = data.get_units(var, snap=snap, units=units)
-    else:
-        if normal or los not in ("x", "y", "z"):
-            raise ValueError(
-                "A LOS projection requires one axis and accepts bounds for its path"
-            )
-        units = "cgs" if units is None else units
-        axis = AXES.index(los)
-        if bounds is not None:
-            bounds = tuple(map(float, bounds))
-        values = data.integrate_los(
-            var,
-            snap,
-            los=los,
-            bounds=bounds,
-            units=units,
-            coord_units=coord_units,
-            centered=True,
-            engine=engine,
-        )
-        length = data.get_units(var, snap=snap, units=units)
-        label = (
-            "DN/s/pix"
-            if data._spec(canonical(var, snapshot.blocks), snapshot).unit
-            == "emissivity"
-            else f"({length}) × {_length_label(units)}"
-        )
-    if values.ndim != 2:
-        raise ValueError("Select a scalar coordinate or index for a 2D plot")
+    from .labels import latex_varname, reference_name
+    from .plot_defaults import resolve_style
+
+    if los is None and los_stream:
+        raise ValueError("los_stream requires a LOS projection")
+    if los is not None and contours is not None:
+        raise ValueError("Contours require a cut")
+    if cbar and cbar_position not in ("top", "bottom", "left", "right"):
+        raise ValueError("cbar_position must be top, bottom, left or right")
+    read_options = {
+        "los": los,
+        "x": x,
+        "y": y,
+        "z": z,
+        "ix": ix,
+        "iy": iy,
+        "iz": iz,
+        "method": method,
+        "units": units,
+        "coord_units": coord_units,
+        "bounds": bounds,
+        "centered": centered,
+        "engine": engine,
+    }
+    plane = read_plane(data, var, snap, **read_options)
+    resolve_style(
+        data, plane.name, plane.spec, plane.values, plane.units, los, image_options
+    )
     if ax is None:
-        fig, ax = plt.subplots(layout="constrained")
+        fig, ax = plt.subplots(figsize=figsize)
     else:
         fig = ax.figure
-    horizontal, vertical = (i for i in range(3) if i != axis)
-    edges = [
-        data._coordinate(i, faces=True, units=coord_units)
-        for i in (horizontal, vertical)
-    ]
-    image = ax.pcolormesh(*edges, values.T, shading="flat", **image_options)
-    unit = _length_label(coord_units)
+    horizontal, vertical = (i for i in range(3) if i != plane.axis)
+    label = latex_varname(reference_name(plane.name))
+    unit = data.get_units(var, snap=plane.snapshot.number, units=plane.units)
+    if los is not None:
+        label = rf"$\int {label[1:-1]}\,\mathrm{{d}}{los}$"
+        unit = (
+            "DN/s/pix"
+            if plane.spec.unit == "emissivity"
+            else f"({unit}) × {unit_label('length', plane.units)}"
+        )
+    image = ax.pcolormesh(*plane.edges, plane.values.T, shading="flat", **image_options)
+    length = unit_label("length", coord_units)
     ax.set(
-        xlabel=f"{AXES[horizontal]} [{unit}]",
-        ylabel=f"{AXES[vertical]} [{unit}]",
-        aspect="equal",
+        xlabel=f"{AXES[horizontal]} ({length})",
+        ylabel=f"{AXES[vertical]} ({length})",
+        aspect=aspect,
     )
-    fig.colorbar(image, ax=ax, label=label)
+    if minor_ticks:
+        ax.xaxis.set_minor_locator(AutoMinorLocator())
+        ax.yaxis.set_minor_locator(AutoMinorLocator())
+        ax.tick_params(which="both", direction="out")
+    if title:
+        set_titles(ax, data, plane, coord_units)
+    if contours is not None:
+        ax._pluto_contours = overlay(
+            ax, data, contours, plane.snapshot.number, **read_options
+        )
+    if cbar:
+        label = label if unit == "1" else f"{label} ({unit})"
+        _add_colorbar(fig, ax, image, label, cbar_position)
     if png:
+        if (
+            not isinstance(dpi, (int, np.integer))
+            or isinstance(dpi, (bool, np.bool_))
+            or dpi < 1
+        ):
+            raise ValueError("dpi must be a positive integer")
         if png is True:
-            cut_value = (x, y, z)[axis]
-            index_value = (ix, iy, iz)[axis]
-            path_limits = "" if bounds is None else "_{:g}to{:g}".format(*bounds)
-            cut = (
-                f"los-{los}{path_limits}"
-                if los is not None
-                else f"{AXES[axis]}-{cut_value:g}"
-                if cut_value is not None
-                else f"i{AXES[axis]}-{index_value}"
+            mode = plane_suffix(plane.axis, los, plane.bounds, (x, y, z), (ix, iy, iz))
+            path = (
+                data.folder
+                / "plots"
+                / f"{plane.name}_{plane.snapshot.number:04d}_{mode}.png"
             )
-            safe_var = data.info(var, snap, units=units)["name"]
-            path = data.folder / "plots" / f"{safe_var}_{snap:04d}_{cut}.png"
         else:
-            path = data.folder / Path(png)
-        _save_png(fig, path, overwrite)
+            path = data.folder / Path(png).expanduser()
+        _save_png(fig, path, overwrite, dpi=dpi)
     return fig, ax, image
 
 
-def _length_label(units):
-    from .units import unit_label
+def _add_colorbar(fig, ax, image, label, position):
+    if fig.get_constrained_layout():
+        return fig.colorbar(
+            image,
+            ax=ax,
+            label=label,
+            location=position,
+            fraction=0.05,
+            pad=0.02,
+            aspect=30,
+        )
 
-    return unit_label("length", units)
+    from mpl_toolkits.axes_grid1 import make_axes_locatable
+
+    horizontal = position in ("top", "bottom")
+    divider = make_axes_locatable(ax)
+    cax = divider.append_axes(position, size="3.5%", pad=0.55 if horizontal else 0.12)
+    bar = fig.colorbar(
+        image,
+        cax=cax,
+        label=label,
+        orientation="horizontal" if horizontal else "vertical",
+    )
+    axis = cax.xaxis if horizontal else cax.yaxis
+    axis.set_ticks_position(position)
+    axis.set_label_position(position)
+    return bar
 
 
-def _save_png(fig, path, overwrite):
-    """Publish a complete file, with the permissions of any other new file."""
+def plane_suffix(axis, los, bounds, physical, indexed):
+    direction = AXES[axis]
+    if los is not None:
+        mode = (
+            f"los-{los}"
+            if bounds is None
+            else f"los-{los}_{bounds[0]:g}to{bounds[1]:g}"
+        )
+    elif physical[axis] is not None:
+        mode = f"{direction}-{physical[axis]:g}"
+    else:
+        mode = f"i{direction}-{indexed[axis]}"
+    parts = [mode]
+    for i in range(3):
+        if i == axis:
+            continue
+        for key, values in ((AXES[i], physical), ("i" + AXES[i], indexed)):
+            section = values[i]
+            if isinstance(section, slice) and (
+                section.start is not None or section.stop is not None
+            ):
+                parts.append(
+                    f"{key}-{section.start if section.start is not None else 'min'}"
+                    f"to{section.stop if section.stop is not None else 'max'}"
+                )
+    return "_".join(parts)
+
+
+def _save_png(fig, path, overwrite, *, dpi=300):
+    """Publish a complete file while preserving the no-clobber guarantee."""
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists() and not overwrite:
         raise FileExistsError(path)
     with TemporaryDirectory(prefix=".pluto-plot-", dir=path.parent) as directory:
         scratch = Path(directory) / path.name
-        fig.savefig(scratch, dpi=300, format="png")
+        fig.savefig(scratch, dpi=dpi, format="png", bbox_inches="tight")
         if overwrite:
             scratch.replace(path)
         else:

@@ -159,6 +159,7 @@ def integrate_los(
     dtype="float64",
     centered=False,
     engine="auto",
+    region=None,
 ):
     """Integrate with native cell widths and return a map or a mapping of maps."""
     if los not in ("x", "y", "z"):
@@ -179,7 +180,17 @@ def integrate_los(
     if not variables or len(variables) != len(set(variables)):
         raise ValueError("Provide one or more distinct variables")
     axes = tuple(i for i in range(3) if i != axis)
-    plane = tuple(data.shape[i] for i in axes)
+    transverse = (slice(None),) * 2 if region is None else tuple(region)
+    if len(transverse) != 2 or any(not isinstance(part, slice) for part in transverse):
+        raise ValueError("region must contain two transverse index slices")
+    starts = [0, 0, 0]
+    shape = list(data.shape)
+    for i, part in zip(axes, transverse):
+        start, stop, step = part.indices(shape[i])
+        if step != 1 or stop <= start:
+            raise ValueError("region slices must be contiguous and nonempty")
+        starts[i], shape[i] = start, stop - start
+    plane = tuple(shape[i] for i in axes)
     widths = _bounds(data, axis, bounds, coord_units)
     active = np.flatnonzero(widths > 0.0)
     ordinary, instruments = [], []
@@ -203,9 +214,8 @@ def integrate_los(
     # Separate maps stay contiguous and do not keep the other channels in memory.
     accum = [np.zeros(plane, dtype=np.float64, order="F") for _ in variables]
     if active.size:
-        base = int(active[0])
-        shape = list(data.shape)
-        shape[axis] = int(active[-1]) + 1 - base
+        starts[axis] = int(active[0])
+        shape[axis] = int(active[-1]) + 1 - starts[axis]
         groups = _response_groups(instruments)
         parallel = _parallel_integrator(engine, int(np.prod(shape))) if groups else None
         # Share thermodynamics and interpolation geometry among response channels.
@@ -236,11 +246,9 @@ def integrate_los(
         )
         equation = ("ijk,i->jk", "ijk,j->ik", "ijk,k->ij")[axis]
         for tile in tiles(shape, budget):
-            offset = tile[axis]
-            box = (
-                tile[:axis]
-                + (slice(offset.start + base, offset.stop + base),)
-                + tile[axis + 1 :]
+            box = tuple(
+                slice(part.start + start, part.stop + start)
+                for part, start in zip(tile, starts)
             )
             image = tuple(tile[i] for i in axes)
             for i, name, raw, normal, factor in ordinary:

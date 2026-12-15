@@ -11,7 +11,7 @@ from .diagnostics import Evaluation
 from .io.binary import BinaryIndex
 from .mesh import AXES, CartesianMesh, location_axis
 from .operators import derivative_stencil
-from .registry import QUANTITIES, Quantity, canonical
+from .registry import INSTRUMENTS, QUANTITIES, Quantity, aliases, canonical
 from .selection import Samples, Selection, copy_scaled
 from .units import RunConfig, unit_label
 
@@ -138,12 +138,16 @@ class PlutoData:
             return Quantity(f"Local {name.upper()} emissivity", "emissivity")
         raise KeyError(f"Unknown variable {name!r} for snapshot {snapshot.number}")
 
-    def variables(self, query=None, *, snap=None):
+    def variables(self, query=None, *, snap=None, include_aliases=False):
         """List registered recipes and output fields, optionally matching a search string."""
         snapshot = self._snapshot(snap)
-        names = set(QUANTITIES) | {
-            canonical(name, snapshot.blocks) for name in snapshot.blocks
-        }
+        names = (
+            set(QUANTITIES)
+            | set(INSTRUMENTS)
+            | {canonical(name, snapshot.blocks) for name in snapshot.blocks}
+        )
+        if include_aliases:
+            names.update(aliases())
         if self.config.response_dir is not None:
             names.update(
                 p.name
@@ -156,7 +160,11 @@ class PlutoData:
         return sorted(
             name
             for name in names
-            if query in name or query in self._spec(name, snapshot).description.lower()
+            if query in name
+            or query
+            in self._spec(
+                canonical(name, snapshot.blocks), snapshot
+            ).description.lower()
         )
 
     def get_location(self, var, snap=None):
@@ -182,7 +190,13 @@ class PlutoData:
         raw = next(
             (snapshot.blocks[key] for key in spec.raw if key in snapshot.blocks), None
         )
-        source = raw.name if raw is not None else "derived"
+        source = (
+            raw.name
+            if raw is not None
+            else "requires stored field"
+            if spec.stored_only
+            else "derived"
+        )
         if units is None:
             units = (
                 self.config.storage_units.get(snapshot.format, "code")
@@ -201,7 +215,9 @@ class PlutoData:
             "source": source,
             "units": self.get_units(name, snap=snapshot.number, units=units),
             "storage_dtype": raw.dtype.str if raw is not None else None,
-            "calculation_dtype": "float64" if raw is None else None,
+            "calculation_dtype": "float64"
+            if raw is None and not spec.stored_only
+            else None,
             "default_dtype": "float32",
         }
 
@@ -344,3 +360,29 @@ class PlutoData:
         from .plotting import plot
 
         return plot(self, var, snap, **options)
+
+    def get_var_name(self, var, *, latex=False, snap=None):
+        """Get a canonical variable name or its Bifrost-style MathText label."""
+        snapshot = self._snapshot(snap)
+        name = canonical(var, snapshot.blocks)
+        if not latex:
+            return name
+        from .labels import latex_varname, reference_name
+
+        return latex_varname(reference_name(name))
+
+    def get_plot_preset(self, var, *, snap=None, units="solar", los=None):
+        """Return the default colormap name and a fresh normalization instance."""
+        from .plot_defaults import get_plot_preset
+
+        snapshot = self._snapshot(snap)
+        name = canonical(var, snapshot.blocks)
+        return get_plot_preset(
+            self, name, self._spec(name, snapshot), units=units, los=los
+        )
+
+    def movie(self, var, snapshots=None, **options):
+        """Stream a temporal or spatial MP4 from the same cuts as plot()."""
+        from .movie import movie
+
+        return movie(self, var, snapshots, **options)

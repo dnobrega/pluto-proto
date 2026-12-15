@@ -8,7 +8,7 @@ version = "0.1.0.dev0"
 description = "Memory-efficient analysis of Cartesian PLUTO MHD simulations"
 readme = "README.md"
 license = "BSD-3-Clause"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "SUNPY_LICENSE.txt"]
 requires-python = ">=3.11"
 dependencies = ["numpy>=1.26"]
 authors = [{name = "Daniel Nóbrega Siverio"}]

@@ -4,8 +4,9 @@ import numpy as np
 
 from .io.binary import SnapshotMaps
 from .mesh import AXES
+from .mhd import MHD_RECIPES, total_poynting
 from .operators import derivative, divergence_ct, face_box
-from .registry import QUANTITIES
+from .registry import ABSOLUTE_SOURCES, QUANTITIES, canonical
 from .selection import box_shape
 from .units import ATOMIC_MASS, BOLTZMANN
 
@@ -33,6 +34,14 @@ class Evaluation:
             return (
                 source if scale == 1.0 else np.multiply(source, scale, dtype=np.float64)
             )
+        if spec.stored_only:
+            raise KeyError(
+                f"{name!r} requires an explicitly exported field in snapshot {self.snapshot.number}"
+            )
+        if name in ABSOLUTE_SOURCES:
+            return np.abs(self.value(canonical(ABSOLUTE_SOURCES[name]), box))
+        if name in MHD_RECIPES:
+            return MHD_RECIPES[name][2](self, box)
         if name == "tg":
             return self.temperature(box)
         if name in ("ne", "nh"):
@@ -59,6 +68,10 @@ class Evaluation:
             return self.curl(
                 "u" if name.startswith("vort_") else "b", AXES.index(name[-1]), box
             )
+        if name.startswith("sp_") and any(
+            self.raw(QUANTITIES[f"e_{axis}"].raw) is not None for axis in AXES
+        ):
+            return total_poynting(self, box, AXES.index(name[-1]))
         if name.startswith(("jxb_", "sp_")):
             return self.mhd_vector(name, box)
         if name.startswith("b_") and not name.endswith("_face"):

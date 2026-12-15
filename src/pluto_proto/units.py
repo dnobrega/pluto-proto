@@ -19,6 +19,7 @@ _UNITS = {
     "time": ((1.0, "s"), (1.0, "s"), (1.0, "s")),
     "temperature": ((1.0, "K"), (1.0, "K"), (1.0, "K")),
     "density": ((1.0, "g/cm³"), (1.0, "g/cm³"), (1e3, "kg/m³")),
+    "momentum_density": ((1.0, "g/cm²/s"), (1.0, "g/cm²/s"), (10.0, "kg/m²/s")),
     "pressure": ((1.0, "dyn/cm²"), (1.0, "dyn/cm²"), (0.1, "Pa")),
     "speed": ((1.0, "cm/s"), (1e-5, "km/s"), (1e-2, "m/s")),
     "magnetic": ((1.0, "G"), (1.0, "G"), (1e-4, "T")),
@@ -26,8 +27,24 @@ _UNITS = {
     "velocity_gradient": ((1.0, "s⁻¹"), (1.0, "s⁻¹"), (1.0, "s⁻¹")),
     "number_density": ((1.0, "cm⁻³"), (1.0, "cm⁻³"), (1e6, "m⁻³")),
     "energy_density": ((1.0, "erg/cm³"), (1.0, "erg/cm³"), (0.1, "J/m³")),
+    "specific_energy": ((1.0, "erg/g"), (1.0, "erg/g"), (1e-4, "J/kg")),
+    "energy_rate_density": ((1.0, "erg/cm³/s"), (1.0, "erg/cm³/s"), (0.1, "W/m³")),
+    "specific_energy_rate": ((1.0, "erg/g/s"), (1.0, "erg/g/s"), (1e-4, "W/kg")),
     "force_density": ((1.0, "dyn/cm³"), (1.0, "dyn/cm³"), (10.0, "N/m³")),
     "energy_flux": ((1.0, "erg/cm²/s"), (1.0, "erg/cm²/s"), (1e-3, "W/m²")),
+    "acceleration": ((1.0, "cm/s²"), (1.0, "cm/s²"), (1e-2, "m/s²")),
+    "angle": ((1.0, "rad"), (180.0 / pi, "deg"), (1.0, "rad")),
+    "electric_field": (
+        (1.0, "statV/cm"),
+        (1.0, "statV/cm"),
+        (LIGHT_SPEED * 1e-6, "V/m"),
+    ),
+    "magnetic_electric_gradient": (
+        (1.0, "G statV/cm²"),
+        (1e8, "G statV/cm/Mm"),
+        (LIGHT_SPEED * 1e-8, "T V/m²"),
+    ),
+    "opacity": ((1.0, "cm²/g"), (1.0, "cm²/g"), (0.1, "m²/kg")),
     "current_density": (
         (1.0, "statA/cm²"),
         (1.0, "statA/cm²"),
@@ -48,6 +65,8 @@ def unit_label(kind, system):
             if kind == "number_density"
             else "DN/cm/s/pix"
             if kind == "emissivity"
+            else "rad"
+            if kind == "angle"
             else "1"
             if kind == "dimensionless"
             else "code"
@@ -98,13 +117,38 @@ class PlutoUnits:
 
     def _code_to_cgs(self, kind):
         need = self._need
-        if kind in ("dimensionless", "temperature", "number_density", "emissivity"):
+        if kind in (
+            "dimensionless",
+            "temperature",
+            "number_density",
+            "emissivity",
+            "angle",
+        ):
             return 1.0
         if kind in ("length", "density", "speed"):
             return need("velocity" if kind == "speed" else kind)
         if kind in ("velocity_gradient", "time"):
             ratio = need("velocity") / need("length")
             return ratio if kind == "velocity_gradient" else 1.0 / ratio
+        if kind == "momentum_density":
+            return need("density") * need("velocity")
+        if kind in ("acceleration", "specific_energy", "specific_energy_rate"):
+            velocity = need("velocity")
+            if kind == "specific_energy":
+                return velocity**2
+            return (velocity**2 if kind == "acceleration" else velocity**3) / need(
+                "length"
+            )
+        if kind == "opacity":
+            return 1.0 / (need("density") * need("length"))
+        if kind in ("electric_field", "magnetic_electric_gradient"):
+            magnetic = self._code_to_cgs("magnetic")
+            electric = need("velocity") * magnetic / LIGHT_SPEED
+            return (
+                electric
+                if kind == "electric_field"
+                else electric * magnetic / need("length")
+            )
         if kind in ("magnetic", "magnetic_gradient", "current_density"):
             field = need("velocity") * sqrt(4.0 * pi * need("density"))
             if kind == "magnetic":
@@ -122,6 +166,8 @@ class PlutoUnits:
             return pressure / need("length")
         if kind == "energy_flux":
             return pressure * need("velocity")
+        if kind == "energy_rate_density":
+            return pressure * need("velocity") / need("length")
         raise ValueError(f"Unknown quantity type {kind!r}")
 
 
@@ -139,6 +185,7 @@ class RunConfig:
     storage_units: dict[str, str] = field(default_factory=dict)
     response_dir: Path | None = None
     response_temperature_min: float | None = None
+    gravity: float | None = None
 
     def __post_init__(self):
         if len(self.periodic) != 3 or any(
@@ -156,6 +203,7 @@ class RunConfig:
             ("mu", 0.0),
             ("gamma", 1.0),
             ("response_temperature_min", 0.0),
+            ("gravity", 0.0),
         ):
             value = getattr(self, name)
             if value is not None and (not isfinite(value) or value <= minimum):
