@@ -83,6 +83,8 @@ dd.movie("b_z", snap, scan="z", z=slice(0, 20), every=4)
 
 Cuts and contour overlays use the native mesh, including stretched cells. A physical slice along the LOS clips the integration path, while slices on the other axes select the displayed region. LOS projections always use bounded tiles. Movies require FFmpeg with `libx264` and are saved under `movies/` in the output directory by default. A movie fixes the normalization after the first frame, reuses the same figure and streams frames directly to FFmpeg. Use `output=` for a custom path and `overwrite=True` to replace an existing MP4.
 
+Spatial scans along X and Y read and evaluate the selected volume in native Z slabs, then reuse the results when encoding. Small scans fit in memory. Larger scans use a temporary `float32` file in the system temporary directory (or `TMPDIR`), sized at four bytes per selected cell, and clean it up when encoding finishes. The `plot` extra includes `tqdm` for preparation and encoding progress in notebooks and terminals. Pass `progress=False` to silence it. `movie()` returns the path to the completed MP4.
+
 ## Bifrost quantity compatibility
 
 The catalogue recognizes the 248 canonical names and 49 historical aliases in Bifrost Proto 0.1.47. `variables(include_aliases=True)` lists the names. For an individual variable, `info()` reports its location, units and whether a native field is used.

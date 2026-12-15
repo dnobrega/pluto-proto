@@ -15,7 +15,7 @@ authors = [{name = "Daniel Nóbrega Siverio"}]
 
 [project.optional-dependencies]
 fast = ["numba>=0.60"]
-plot = ["matplotlib>=3.8"]
+plot = ["matplotlib>=3.8", "tqdm>=4.66"]
 test = ["pytest>=8"]
 lint = ["ruff>=0.16"]
 

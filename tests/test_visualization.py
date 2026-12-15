@@ -198,3 +198,65 @@ def test_movie_encodes_temporal_los_and_scan(tmp_path):
         }
     with pytest.raises(FileExistsError):
         dd.movie("tg", 7, scan="z", output="scan.mp4", **options)
+
+
+@pytest.mark.parametrize("axis", [0, 1])
+@pytest.mark.parametrize("memory_mib", [0.005, 1.0])
+def test_staged_scans_match_native_cuts(tmp_path, axis, memory_mib):
+    from pluto_proto.scan import prepare_scan
+
+    edges = tuple(np.r_[0.0, np.cumsum(np.linspace(0.25, 1.0, n))] for n in (11, 10, 9))
+    fields, centers, _ = rectangular_fields(edges)
+    write_grid(tmp_path, edges, 3)
+    write_snapshot(tmp_path, fields)
+    dd = PlutoData(tmp_path, config=CONFIG, memory_mib=memory_mib)
+    other = "yx"[axis]
+    first, last = centers[1 - axis][[1, 9]]
+    selections = {other: slice(first, last), "iz": slice(2, 8)}
+    frames = range(9, 0, -2)
+    with prepare_scan(
+        dd, "va", 7, axis, frames, selections, {}, progress=False
+    ) as read:
+        assert read is not None
+        for frame in frames:
+            expected = dd.get_var("va", 7, **selections, **{"i" + "xy"[axis]: frame}).T
+            np.testing.assert_array_equal(read(frame), expected)
+
+
+def test_scan_movie_reports_total_progress(tmp_path, capsys, monkeypatch):
+    pytest.importorskip("matplotlib")
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("FFmpeg and FFprobe are required for an encoding test")
+    fields, _, _ = rectangular_fields()
+    write_grid(tmp_path, EDGES, 3)
+    write_snapshot(tmp_path, fields)
+    dd = PlutoData(tmp_path, config=CONFIG)
+    reads = []
+    get_var = dd.get_var
+
+    def track_read(var, snap, **options):
+        reads.append(options["ix"])
+        return get_var(var, snap, **options)
+
+    monkeypatch.setattr(dd, "get_var", track_read)
+    output = dd.movie("va", 7, scan="x", every=2, figsize=(3, 3), dpi=50, cbar=False)
+    assert reads == [slice(0, 3, 2)]
+    progress = capsys.readouterr().err
+    assert "Preparing va scan" in progress
+    assert "Encoding" in progress and "2/2" in progress
+    frames = subprocess.check_output(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-count_frames",
+            "-show_entries",
+            "stream=nb_read_frames",
+            "-of",
+            "csv=p=0",
+            str(output),
+        ]
+    )
+    assert frames.strip() == b"2"

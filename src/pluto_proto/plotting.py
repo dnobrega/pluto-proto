@@ -102,6 +102,7 @@ def read_plane(
     centered=True,
     method="nearest",
     engine="auto",
+    _preloaded=None,
 ):
     snapshot = data._snapshot(snap)
     name = canonical(var, snapshot.blocks)
@@ -127,16 +128,21 @@ def read_plane(
     samples = data.get_grid(location=location, units=coord_units)
     coordinate = None
     if los is None:
-        selectors = dict(zip(("x", "y", "z", "ix", "iy", "iz"), (*physical, *indexed)))
-        values = data.get_var(
-            var,
-            snapshot.number,
-            **selectors,
-            units=units,
-            coord_units=coord_units,
-            method=method,
-            centered=centered,
-        )
+        if _preloaded is None:
+            selectors = dict(
+                zip(("x", "y", "z", "ix", "iy", "iz"), (*physical, *indexed))
+            )
+            values = data.get_var(
+                var,
+                snapshot.number,
+                **selectors,
+                units=units,
+                coord_units=coord_units,
+                method=method,
+                centered=centered,
+            )
+        else:
+            values = _preloaded
         cut = selection.axes[axis]
         if cut.upper is None:
             coordinate = samples[axis][cut.lower[0]]
@@ -157,8 +163,9 @@ def read_plane(
             engine=engine,
             region=region,
         )
-    if values.ndim != 2:
-        raise ValueError(f"Expected a 2-D plot, got {values.shape}")
+    shape = tuple(part.stop - part.start for part in region)
+    if values.shape != shape:
+        raise ValueError(f"Expected a 2-D plot of shape {shape}, got {values.shape}")
     mesh_edges = data.get_grid(units=coord_units)
     edges, centers = [], []
     normal = location_axis(location)
@@ -240,6 +247,7 @@ def plot(
     engine="auto",
     los_stream=False,
     low_memory=None,
+    _preloaded=None,
     **image_options,
 ):
     """Draw a cut or streamed projection with the Bifrost Proto display presets."""
@@ -270,7 +278,7 @@ def plot(
         "centered": centered,
         "engine": engine,
     }
-    plane = read_plane(data, var, snap, **read_options)
+    plane = read_plane(data, var, snap, **read_options, _preloaded=_preloaded)
     resolve_style(
         data, plane.name, plane.spec, plane.values, plane.units, los, image_options
     )

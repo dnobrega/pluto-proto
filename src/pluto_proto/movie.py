@@ -3,8 +3,8 @@
 import os
 import shutil
 import subprocess
-import sys
-from contextlib import suppress
+from contextlib import nullcontext, suppress
+from functools import partial
 from itertools import pairwise
 from math import isfinite
 from operator import index
@@ -13,9 +13,12 @@ from tempfile import TemporaryDirectory, TemporaryFile
 
 import numpy as np
 
+from ._progress import progress_items
 from .mesh import AXES
 from .plotting import _selectors, overlay, plane_suffix, read_plane, set_titles
 from .registry import canonical
+from .scan import prepare_scan
+from .units import unit_label
 
 
 def _temporal_frames(data, snapshots):
@@ -91,6 +94,48 @@ def _destination(folder, name, output, output_dir):
     return path
 
 
+def _movie_artist(ax, mesh, options):
+    # Keep QuadMesh for explicit mesh-specific styling such as cell edges.
+    if options.keys() - {
+        "aspect",
+        "bounds",
+        "cbar",
+        "cbar_position",
+        "centered",
+        "cmap",
+        "coord_units",
+        "engine",
+        "figsize",
+        "los_stream",
+        "low_memory",
+        "method",
+        "minor_ticks",
+        "norm",
+        "title",
+        "units",
+        "vmax",
+        "vmin",
+    }:
+        return mesh, mesh.set_array
+
+    from matplotlib.image import PcolorImage
+
+    coordinates = mesh.get_coordinates()
+    x, y = coordinates[0, :, 0], coordinates[:, 0, 1]
+    image = PcolorImage(
+        ax,
+        x,
+        y,
+        mesh.get_array().reshape(y.size - 1, x.size - 1),
+        cmap=mesh.cmap,
+        norm=mesh.norm,
+        zorder=mesh.get_zorder(),
+    )
+    ax.add_image(image)
+    mesh.remove()
+    return image, partial(image.set_data, x, y)
+
+
 def _write_movie(
     fig,
     ax,
@@ -105,6 +150,7 @@ def _write_movie(
     preset,
     dpi,
     progress,
+    total,
     overwrite,
 ):
     from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -157,27 +203,27 @@ def _write_movie(
         with subprocess.Popen(command, stdin=subprocess.PIPE, stderr=errors) as encoder:
             broken_pipe = None
             try:
-                for i, update in enumerate(frames):
-                    if i:
+                with progress_items(
+                    frames,
+                    enabled=progress,
+                    total=total,
+                    desc=f"Encoding {path.name}",
+                    unit="frame",
+                ) as updates:
+                    for i, update in enumerate(updates):
+                        if i:
+                            if contour is not None:
+                                contour.remove()
+                            contour = update()
+                            if contour is not None:
+                                contour.set_animated(True)
+                        canvas.restore_region(background)
+                        ax.draw_artist(image)
                         if contour is not None:
-                            contour.remove()
-                        contour = update()
-                        if contour is not None:
-                            contour.set_animated(True)
-                    canvas.restore_region(background)
-                    ax.draw_artist(image)
-                    if contour is not None:
-                        ax.draw_artist(contour)
-                    for artist in moving[1:]:
-                        ax.draw_artist(artist)
-                    encoder.stdin.write(canvas.buffer_rgba())
-                    if progress:
-                        print(
-                            f"\rEncoding {path.name} · frame {i + 1}",
-                            end="",
-                            file=sys.stderr,
-                            flush=True,
-                        )
+                            ax.draw_artist(contour)
+                        for artist in moving[1:]:
+                            ax.draw_artist(artist)
+                        encoder.stdin.write(canvas.buffer_rgba())
                 encoder.stdin.close()
             except BrokenPipeError as error:
                 broken_pipe = error
@@ -196,8 +242,6 @@ def _write_movie(
             scratch.replace(path)
         else:
             os.link(scratch, path)
-    if progress:
-        print(file=sys.stderr)
 
 
 def movie(
@@ -266,14 +310,14 @@ def movie(
 
     else:
         initial = index(snapshots)
-        sequence, positions = _scan_frames(
+        sequence, scan_positions = _scan_frames(
             data, var, initial, scan, every, selectors | options
         )
         selectors.pop(scan)
         selectors.pop("i" + scan)
         axis = AXES.index(scan)
         label = f"{initial:04d}"
-        mode = f"scan-{scan}={positions[sequence[0]]:.2f}-{positions[sequence[-1]]:.2f}_every={every:04d}"
+        mode = f"scan-{scan}={scan_positions[sequence[0]]:.2f}-{scan_positions[sequence[-1]]:.2f}_every={every:04d}"
 
         def select(frame):
             return initial, {**selectors, "i" + scan: frame}
@@ -287,50 +331,78 @@ def movie(
     )
     if path.exists() and not overwrite:
         raise FileExistsError(path)
-    first_snap, first_selectors = select(sequence[0])
-    fig, ax, image = data.plot(
-        var,
-        first_snap,
-        **first_selectors,
-        **options,
-        los=los,
-        bounds=bounds,
-        contours=contours,
-    )
-    try:
-
-        def updates():
-            for frame in sequence:
-                snap, positions = select(frame)
-
-                def update(snap=snap, positions=positions):
-                    plane = read_plane(data, var, snap, **positions, **read_options)
-                    image.set_array(plane.values.T)
-                    if options.get("title", True):
-                        set_titles(ax, data, plane, coord_units)
-                    if contours is not None:
-                        return overlay(
-                            ax, data, contours, snap, **positions, **read_options
-                        )
-                    return None
-
-                yield update
-
-        _write_movie(
-            fig,
-            ax,
-            image,
-            getattr(ax, "_pluto_contours", None),
-            updates(),
-            path,
-            ffmpeg=ffmpeg,
-            fps=fps,
-            crf=crf,
-            preset=preset,
-            dpi=dpi,
+    cache = (
+        nullcontext()
+        if scan is None
+        else prepare_scan(
+            data,
+            var,
+            initial,
+            axis,
+            sequence,
+            selectors,
+            read_options,
             progress=progress,
-            overwrite=overwrite,
         )
-    finally:
-        plt.close(fig)
+    )
+    with cache as read_frame:
+        first_frame = sequence[0]
+        first_snap, first_selectors = select(first_frame)
+        fig, ax, image = data.plot(
+            var,
+            first_snap,
+            **first_selectors,
+            **options,
+            los=los,
+            bounds=bounds,
+            contours=contours,
+            _preloaded=None if read_frame is None else read_frame(first_frame).T,
+        )
+        try:
+            image, set_frame = _movie_artist(ax, image, options)
+
+            def updates():
+                for frame in sequence:
+                    snap, positions = select(frame)
+
+                    def update(frame=frame, snap=snap, positions=positions):
+                        if read_frame is None:
+                            plane = read_plane(
+                                data, var, snap, **positions, **read_options
+                            )
+                            set_frame(plane.values.T)
+                            if options.get("title", True):
+                                set_titles(ax, data, plane, coord_units)
+                        else:
+                            set_frame(read_frame(frame))
+                            if options.get("title", True):
+                                ax._left_title.set_text(
+                                    f"{scan.upper()}={scan_positions[frame]:.2f} {unit_label('length', coord_units)}"
+                                )
+                        if contours is not None:
+                            return overlay(
+                                ax, data, contours, snap, **positions, **read_options
+                            )
+                        return None
+
+                    yield update
+
+            _write_movie(
+                fig,
+                ax,
+                image,
+                getattr(ax, "_pluto_contours", None),
+                updates(),
+                path,
+                ffmpeg=ffmpeg,
+                fps=fps,
+                crf=crf,
+                preset=preset,
+                dpi=dpi,
+                progress=progress,
+                total=len(sequence),
+                overwrite=overwrite,
+            )
+        finally:
+            plt.close(fig)
     return path
