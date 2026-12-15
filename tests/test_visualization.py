@@ -1,0 +1,200 @@
+import json
+import shutil
+import subprocess
+from dataclasses import replace
+
+import numpy as np
+import pytest
+from test_pluto import (
+    CONFIG,
+    EDGES,
+    aia_tables,
+    rectangular_fields,
+    write_grid,
+    write_snapshot,
+)
+
+from pluto_proto import PlutoData
+
+
+def test_bifrost_style_and_native_roi(tmp_path):
+    pytest.importorskip("matplotlib")
+    from matplotlib import pyplot as plt
+    from matplotlib.colors import LogNorm
+
+    fields, _, temperature = rectangular_fields()
+    write_grid(tmp_path, EDGES, 3)
+    write_snapshot(tmp_path, fields)
+    dd = PlutoData(tmp_path, config=CONFIG)
+    cmap, norm = dd.get_plot_preset("tg")
+    assert cmap == "turbo" and type(norm) is LogNorm
+    assert (norm.vmin, norm.vmax) == (1000.0, 2e6)
+    cmap, norm = dd.get_plot_preset("uz", units="cgs")
+    assert cmap == "bwr_r"
+    np.testing.assert_allclose((norm.vmin, norm.vmax), (-1e6, 1e6))
+    fig, ax, image = dd.plot(
+        "tg",
+        7,
+        x=slice(-1, 2),
+        iy=slice(1, 3),
+        iz=0,
+        contours={"var": "rho", "levels": [1.15], "colors": "black"},
+    )
+    fig.canvas.draw()
+    assert image.get_cmap().name == "turbo"
+    assert ax.get_title(loc="right") == "t=0.20 min"
+    assert fig.axes[1].get_position().y0 >= ax.get_position().y1
+    np.testing.assert_allclose(
+        fig.axes[1].get_position().width, ax.get_position().width
+    )
+    np.testing.assert_array_equal(
+        image.get_array(), temperature[1:3, 1:3, 0].astype("f4").T
+    )
+    np.testing.assert_array_equal(image.get_coordinates()[0, :, 0], EDGES[0][1:4])
+    assert ax._pluto_contours is not None
+    plt.close(fig)
+
+    fig, _, image = dd.plot("tg", 7, iz=0, cbar=False, cmap="magma", vmin=1e5, vmax=1e7)
+    assert len(fig.axes) == 1 and image.get_cmap().name == "magma"
+    assert type(image.norm) is LogNorm and image.get_clim() == (1e5, 1e7)
+    plt.close(fig)
+
+    native = PlutoData(tmp_path)
+    fig, _, image = native.plot("rho", 7, iz=0, units="code", coord_units="code")
+    assert isinstance(image.norm, LogNorm)
+    np.testing.assert_allclose(
+        image.get_clim(), [fields["rho"][:, :, 0].min(), fields["rho"][:, :, 0].max()]
+    )
+    plt.close(fig)
+
+
+def test_bifrost_los_style_matches_its_cropped_integration(tmp_path):
+    pytest.importorskip("matplotlib")
+    from matplotlib import pyplot as plt
+    from matplotlib.colors import LogNorm
+
+    fields, _, _ = rectangular_fields()
+    write_grid(tmp_path, EDGES, 3)
+    write_snapshot(tmp_path, fields)
+    tables = tmp_path / "responses"
+    aia_tables(tables)
+    dd = PlutoData(tmp_path, config=replace(CONFIG, response_dir=tables))
+    expected = dd.integrate_los("aia193", 7, bounds=(0.2, 4.0))[1:3, 1:3]
+    fig, _, image = dd.plot(
+        "aia193", 7, los="z", z=slice(0.2, 4.0), x=slice(-1, 2), iy=slice(1, 3)
+    )
+    assert image.get_cmap().name == "aia193"
+    assert isinstance(image.norm, LogNorm) and image.get_clim() == (1.0, 2e4)
+    np.testing.assert_allclose(image.get_array(), expected.T)
+    fig.canvas.draw()
+    plt.close(fig)
+
+
+def test_bifrost_mhd_quantities_and_optional_native_fields(tmp_path):
+    write_grid(tmp_path, EDGES, 3)
+    shape = (4, 3, 2)
+    fields = {
+        name: np.full(shape, value)
+        for name, value in {
+            "rho": 2.0,
+            "prs": 4.0,
+            "Bx1": 2.0,
+            "Bx2": 0.0,
+            "Bx3": 0.0,
+            "vx1": 1.0,
+            "vx2": 3.0,
+            "vx3": 4.0,
+            "qrad": -1.0,
+        }.items()
+    }
+    write_snapshot(tmp_path, fields)
+    write_snapshot(
+        tmp_path,
+        fields
+        | {
+            name: np.full(shape, value)
+            for name, value in (("ex", 1.0), ("ey", 2.0), ("ez", 3.0))
+        },
+        snapshot=8,
+    )
+    dd = PlutoData(tmp_path, config=CONFIG)
+
+    def value(name, snap=7):
+        return dd.get_var(name, snap, ix=0, iy=0, iz=0, units="code", dtype="float64")
+
+    for name, expected in {
+        "px": 2.0,
+        "u_h": np.sqrt(10.0),
+        "uparb": 1.0,
+        "uperpb": 5.0,
+        "pb": 2.0,
+        "pt": 6.0,
+        "eb": 2.0,
+        "ek": 26.0,
+        "e_ideal_y": -8.0,
+        "sp_ideal_z": 16.0,
+        "sp_ideal_emerg_z": 16.0,
+        "sp_ideal_shear_z": 0.0,
+        "sp_z": 16.0,
+        "qrador": -0.5,
+        "absqrad": 1.0,
+        "tauqrad": 6.0,
+    }.items():
+        np.testing.assert_allclose(value(name), expected)
+    np.testing.assert_allclose(value("eparb", 8), 1.0)
+    np.testing.assert_allclose(value("sp_z", 8), -4.0)
+    np.testing.assert_allclose(value("sp_ideal_z", 8), 16.0)
+    np.testing.assert_allclose(value("eperpb", 8), np.sqrt(13.0))
+    assert np.isinf(value("taurec3d", 8))
+    assert dd.info("hionne", 7)["source"] == "requires stored field"
+    with pytest.raises(KeyError, match="requires an explicitly exported field"):
+        value("eparb")
+    assert {"tau500", "ldivb", "abspx", "xrt_bethin"} <= set(
+        dd.variables(include_aliases=True)
+    )
+    assert dd.get_var_name("rho", latex=True) == r"$\rho$"
+
+
+def test_movie_encodes_temporal_los_and_scan(tmp_path):
+    pytest.importorskip("matplotlib")
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("FFmpeg and FFprobe are required for an encoding test")
+    fields, _, _ = rectangular_fields()
+    write_grid(tmp_path, EDGES, 3)
+    write_snapshot(tmp_path, fields)
+    write_snapshot(tmp_path, fields | {"rho": fields["rho"] * 1.05}, snapshot=9)
+    dd = PlutoData(tmp_path, config=CONFIG)
+    options = {"progress": False, "dpi": 50, "figsize": (3, 3), "fps": 5, "cbar": False}
+    first = dd.movie(
+        "rho",
+        [7, 9],
+        z=0.15,
+        x=slice(-1, 4),
+        contours={"var": "rho", "levels": [1.1]},
+        **options,
+    )
+    second = dd.movie("tg", 7, scan="z", output="scan.mp4", **options)
+    third = dd.movie("rho", [7, 9], los="x", z=slice(0, 4), output="los.mp4", **options)
+    for path in (first, second, third):
+        assert path.parent == tmp_path.resolve() / "movies"
+        video = subprocess.check_output(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-count_frames",
+                "-show_entries",
+                "stream=codec_name,nb_read_frames",
+                "-of",
+                "json",
+                str(path),
+            ]
+        )
+        assert json.loads(video)["streams"][0] == {
+            "codec_name": "h264",
+            "nb_read_frames": "2",
+        }
+    with pytest.raises(FileExistsError):
+        dd.movie("tg", 7, scan="z", output="scan.mp4", **options)
