@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import dataclass
+from importlib.resources import files
 from pathlib import Path
 
 import numpy as np
@@ -9,7 +10,7 @@ import numpy as np
 from .diagnostics import Evaluation
 from .mesh import AXES, location_axis
 from .registry import canonical
-from .selection import tiles
+from .selection import box_shape, tiles
 
 
 @dataclass(frozen=True)
@@ -25,18 +26,20 @@ def response(data, name):
     if not data._is_response(name):
         raise ValueError(f"Unknown response {name!r}")
     if name not in data._responses:
-        if data.config.response_dir is None:
-            raise ValueError(
-                "Set response_dir to a directory of calibrated instrument response tables"
-            )
-        folder = Path(data.config.response_dir) / name
-        axes = [
-            np.asarray(
-                np.load(folder / f"{item}.npy", allow_pickle=False), dtype=np.float64
-            )
-            for item in ("logne", "logt")
-        ]
-        for axis in axes:
+        root = (
+            Path(data.config.response_dir)
+            if data.config.response_dir is not None
+            else files(__package__) / "resources" / "instrument_responses"
+        )
+        folder = root / name
+        arrays = []
+        for item in ("logne", "logt", "table"):
+            with (folder / f"{item}.npy").open("rb") as source:
+                arrays.append(
+                    np.asarray(np.load(source, allow_pickle=False), dtype=np.float64)
+                )
+        logne, logt, table = arrays
+        for axis in (logne, logt):
             if (
                 axis.ndim != 1
                 or axis.size < 2
@@ -46,12 +49,7 @@ def response(data, name):
                 raise ValueError(
                     f"{folder}: response axes must be finite and strictly increasing"
                 )
-        table = np.asarray(
-            np.load(folder / "table.npy", allow_pickle=False), dtype=np.float64
-        )
-        if table.shape != tuple(axis.size for axis in axes) or not np.all(
-            np.isfinite(table)
-        ):
+        if table.shape != (logne.size, logt.size) or not np.all(np.isfinite(table)):
             raise ValueError(
                 f"{folder}: expected a finite response table indexed by (logne, logt)"
             )
@@ -63,7 +61,7 @@ def response(data, name):
         if not np.isfinite(fill):
             raise ValueError(f"{folder}: response fill_value must be finite")
         metadata["interpolation"] = "bilinear on the stored log10(ne) and log10(T) axes"
-        data._responses[name] = Response(*axes, table, fill, metadata)
+        data._responses[name] = Response(logne, logt, table, fill, metadata)
     return data._responses[name]
 
 
@@ -105,6 +103,16 @@ def _emission(table, fill, interpolation):
 
 def emissivity(data, name, ctx, box):
     table = response(data, name)
+    z = box[2]
+    first = data._response_z_start
+    masked = None
+    if z.start < first:
+        step = z.step or 1
+        skip = (first - z.start + step - 1) // step
+        masked = np.zeros(box_shape(box), dtype=np.float64, order="F")
+        if skip >= masked.shape[2]:
+            return masked
+        box = (*box[:2], slice(z.start + skip * step, z.stop, z.step))
     interpolation = _interpolation(
         table.logne,
         table.logt,
@@ -113,7 +121,11 @@ def emissivity(data, name, ctx, box):
         ctx.value("nh", box),
         data.config.response_temperature_min or 0.0,
     )
-    return _emission(table.table, table.fill, interpolation)
+    values = _emission(table.table, table.fill, interpolation)
+    if masked is None:
+        return values
+    masked[:, :, skip:] = values
+    return masked
 
 
 def _same_grid(left, right):
@@ -217,6 +229,7 @@ def integrate_los(
         starts[axis] = int(active[0])
         shape[axis] = int(active[-1]) + 1 - starts[axis]
         groups = _response_groups(instruments)
+        response_z_start = data._response_z_start if groups else 0
         parallel = _parallel_integrator(engine, int(np.prod(shape))) if groups else None
         # Share thermodynamics and interpolation geometry among response channels.
         packed = [
@@ -261,8 +274,14 @@ def integrate_los(
                 accum[i][image] += factor * np.einsum(
                     equation, local, weighted[box[axis]], dtype=np.float64
                 )
-            if not groups:
+            if not groups or box[2].stop <= response_z_start:
                 continue
+            if box[2].start < response_z_start:
+                if axis != 2:
+                    # In X/Y projections Z is the second axis of the image.
+                    offset = response_z_start - box[2].start
+                    image = (image[0], slice(image[1].start + offset, image[1].stop))
+                box = (*box[:2], slice(response_z_start, box[2].stop))
             temperature, ne, nh = (ctx.value(q, box) for q in ("tg", "ne", "nh"))
             minimum = data.config.response_temperature_min or 0.0
             for ids, grid, tables, fills, group_values in packed:

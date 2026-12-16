@@ -72,7 +72,6 @@ gamma = 1.6666666666666667
 hydrogen_fraction = 0.74
 helium_fraction = 0.26
 periodic = [false, false, false]
-# response_dir = "/path/to/instrument_responses"
 
 [units]
 length = 1.0e8     # cm
@@ -95,7 +94,18 @@ The constructor can infer literal unit macros and `EOS` from a local `definition
 
 ## EUV and X-ray synthesis and plots
 
-Set `response_dir` to calibrated response tables, for example the `bifrost_proto/resources/instrument_responses` directory in an existing Bifrost Proto checkout. The AIA channels, `eui174` and the `xrt_*` filters share one format. Each channel directory such as `aia193` needs `logne.npy`, `logt.npy` and `table.npy`, with axes in log10(cm⁻³) and log10(K) and the table ordered `[ne, T]`. The response must use the convention `emissivity = ne * nH * response`. The optional `metadata.json` records calibration and the out-of-range response, which defaults to zero. The table files retain their original attribution and distribution terms. `response_temperature_min` optionally sets a temperature mask in K. Invalid thermodynamic inputs contribute zero to the emission. Bifrost Proto also sets its AIA emissivity to zero below 10⁴ K and below `z = 0`. For the same mask here, set `response_temperature_min = 1.0e4` and limit the path with `bounds` (`los="z"`).
+PLUTO Proto includes the **seven SDO/AIA EUV channels, Solar Orbiter/EUI HRI 174 Å, and nine Hinode/XRT filters** from Bifrost Proto 0.1.47. The tables load automatically and `dd.response_info("aia193")` returns the calibration metadata. The [instrument response resources](src/pluto_proto/resources/instrument_responses/) describe the table format. The [third-party notices](THIRD_PARTY_NOTICES.md) document the sources and attribution.
+
+Local emissivity is `ne * nH * response` in DN cm⁻¹ s⁻¹ pix⁻¹. LOS integration gives DN s⁻¹ pix⁻¹. An existing `response_dir` setting can still override the bundled calibration.
+
+To reproduce Bifrost Proto's coronal synthesis mask, add these top-level keys to `pluto-proto.toml`, before any TOML sections.
+
+```toml
+response_height_min = 0.0          # Mm in the simulation's Z coordinate
+response_temperature_min = 1.0e4  # K
+```
+
+Both masks are optional. Cells whose centers are below the height cutoff or whose temperatures are below the temperature cutoff contribute zero. This applies to local emissivity before sampling and to LOS projections in X, Y, and Z. LOS bounds can independently clip the integration path.
 
 ```python
 maps = dd.integrate_los(["aia94", "aia171", "aia193"], snap, los="x")

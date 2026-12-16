@@ -5,7 +5,8 @@ gamma = 1.6666666666666667
 hydrogen_fraction = 0.74
 helium_fraction = 0.26
 periodic = [false, false, false]
-# response_dir = "/path/to/bifrost_proto/resources/instrument_responses"
+# response_height_min = 0.0          # Mm in the simulation's Z coordinate
+# response_temperature_min = 1.0e4  # K
 
 [units]
 length = 1.0e8

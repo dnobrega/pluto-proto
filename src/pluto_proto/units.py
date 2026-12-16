@@ -186,6 +186,7 @@ class RunConfig:
     response_dir: Path | None = None
     response_temperature_min: float | None = None
     gravity: float | None = None
+    response_height_min: float | None = None  # Mm relative to the run's Z origin.
 
     def __post_init__(self):
         if len(self.periodic) != 3 or any(
@@ -208,6 +209,10 @@ class RunConfig:
             value = getattr(self, name)
             if value is not None and (not isfinite(value) or value <= minimum):
                 raise ValueError(f"{name} must be finite and greater than {minimum:g}")
+        if self.response_height_min is not None and not isfinite(
+            self.response_height_min
+        ):
+            raise ValueError("response_height_min must be finite")
         fractions = (self.hydrogen_fraction, self.helium_fraction)
         if any(
             x is not None and (not isfinite(x) or not 0 <= x <= 1) for x in fractions

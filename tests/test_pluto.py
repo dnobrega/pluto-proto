@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from pluto_proto import PlutoData, PlutoUnits, RunConfig
+from pluto_proto.registry import INSTRUMENTS
 from pluto_proto.units import ATOMIC_MASS, BOLTZMANN, PROTON_MASS
 
 EDGES = tuple(
@@ -296,6 +297,68 @@ def test_los_intersection_and_responses(tmp_path, axis):
         np.testing.assert_allclose(
             dd.integrate_los("aia94", 7, **args), reference * 2e-25, rtol=1e-14
         )
+
+
+def test_bundled_instrument_responses(tmp_path):
+    write_grid(tmp_path, EDGES, 3)
+    write_snapshot(tmp_path, rectangular_fields()[0])
+    dd = PlutoData(tmp_path, config=CONFIG)
+    assert set(INSTRUMENTS) <= set(dd.variables())
+    for channel in INSTRUMENTS:
+        metadata = dd.response_info(channel)
+        assert metadata["name"] == channel
+        assert len(metadata["source_sha256"]) == 64
+        emissivity = dd.get_var(channel, 7, iz=0)
+        assert emissivity.dtype == np.float32
+        assert np.all(np.isfinite(emissivity))
+        assert emissivity.max() > 0.0
+
+
+@pytest.mark.parametrize("engine", ["numpy", "numba"])
+def test_response_height_mask(tmp_path, engine):
+    if engine == "numba":
+        pytest.importorskip("numba")
+    z_edges = np.array([-3.0, -1.0, -0.5, 0.5, 1.0, 3.0, 4.0])
+    edges = (*EDGES[:2], z_edges)
+    write_grid(tmp_path, edges, 3)
+    write_snapshot(tmp_path, rectangular_fields(edges)[0])
+    tables = tmp_path / "responses"
+    aia_tables(tables)
+    config = replace(
+        CONFIG, units=replace(CONFIG.units, length=2e8), response_dir=tables
+    )
+    unmasked = PlutoData(tmp_path, config=config)
+    dd = PlutoData(
+        tmp_path, config=replace(config, response_height_min=1.5), memory_mib=0.006
+    )
+    assert dd.get_z()[3] == 1.5
+    names = ("aia94", "aia193", "rho")
+    fields = {
+        name: unmasked.get_var(name, 7, units="cgs", dtype="f8") for name in names
+    }
+    for name in names[:2]:
+        fields[name][:, :, :3] = 0.0
+        np.testing.assert_array_equal(
+            dd.get_var(name, 7, dtype="f8", iz=slice(None, None, 2)),
+            fields[name][:, :, ::2],
+        )
+        np.testing.assert_array_equal(dd.get_var(name, 7, iz=2), 0.0)
+        np.testing.assert_allclose(dd.get_var(name, 7, iz=3), fields[name][:, :, 3])
+
+    region = (slice(1, None), slice(1, None))
+    for axis, los in enumerate("xyz"):
+        low, high = (edges[axis][0] + 0.1) * 2, (edges[axis][-1] - 0.2) * 2
+        widths = np.maximum(
+            0.0,
+            np.minimum(edges[axis][1:], high / 2)
+            - np.maximum(edges[axis][:-1], low / 2),
+        )
+        actual = dd.integrate_los(
+            names, 7, los=los, bounds=(low, high), region=region, engine=engine
+        )
+        for name in names:
+            expected = np.tensordot(fields[name], widths * 2e8, axes=(axis, 0))
+            np.testing.assert_allclose(actual[name], expected[region], rtol=1e-13)
 
 
 def test_plot_preserves_grid_edges(tmp_path):

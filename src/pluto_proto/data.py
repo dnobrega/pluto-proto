@@ -338,6 +338,11 @@ class PlutoData:
     def _is_response(name):
         return _RESPONSE.fullmatch(name) is not None
 
+    @cached_property
+    def _response_z_start(self):
+        minimum = self.config.response_height_min
+        return 0 if minimum is None else int(np.searchsorted(self.get_z(), minimum))
+
     def _local_response(self, field, ctx, box):
         from .los import emissivity
 

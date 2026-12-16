@@ -13,3 +13,4 @@ dist/
 *.nbc
 *.nbi
 bifrost-proto-main.zip
+!src/pluto_proto/resources/instrument_responses/*/*.npy
