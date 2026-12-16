@@ -1,21 +1,50 @@
 # PLUTO Proto
 
-Python tools for memory-efficient reading, diagnostics and visualization of static Cartesian PLUTO simulations. The public API follows [Bifrost Proto](https://github.com/dnobrega/bifrost-proto), and its names `e`, `curlu_*`, `modcurlu`, `lf_*` and `sp_ideal_*` select equivalent diagnostics at cell centers. A native output field with one of those names takes precedence.
+A Python toolkit for reading, analyzing, and visualizing Cartesian PLUTO MHD simulations.
+
+PLUTO Proto provides efficient access to native and derived variables, physical unit conversions, synthetic solar observations, 2D plots, and MP4 animations, following the philosophy of [Bifrost Proto](https://github.com/dnobrega/bifrost-proto)
+
+## License and citation
+
+Bifrost Proto is released under the **[BSD 3-Clause License](LICENSE)**.
+
+If you use Bifrost Proto in scientific research, please cite the repository. Citation information is available in [`CITATION.cff`](CITATION.cff). Third-party attribution and licensing details are in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+## Installation
+
+Install directly from GitHub:
 
 ```bash
-pip install -e '.[fast,plot,test,lint]'
+pip install git+https://github.com/dnobrega/bifrost-proto.git
 ```
+
+Or clone the repository for development:
+
+```bash
+git clone https://github.com/dnobrega/bifrost-proto.git
+cd bifrost-proto
+pip install -e ".[test]"
+```
+
+## Quick start
+
+### Read simulation data
 
 ```python
 from pluto_proto import PlutoData
 
-dd = PlutoData()  # Run directory or its output directory
-snap = dd.snaps[-1]
-x = dd.get_x()  # Native cell centers in Mm
-tg = dd.get_var("tg", snap)  # K, float32, (nx, ny, nz)
-tg_xy = dd.get_var("tg", snap, z=2.0, method="linear")
-rho_view = dd.get_var("rho", snap, iz=20, units="code", dtype="native")
-divb = dd.get_var("divb_ct", snap, iz=20)  # G/Mm, arithmetic in float64
+dd = PlutoData()     # Run directory or its output directory fdir="/path/to/simulation"
+snap = dd.snaps[0]   # First available snapshot
+
+# Coordinates in Mm
+xx = dd.get_x()
+yy = dd.get_y()
+zz = dd.get_z()
+
+# Read physical quantities
+tg = dd.get_var("tg", snap)                  # Full 3D cube (nx, ny, nz) [float32]
+tg = dd.get_var("tg", snap, dtype="native")  # Full 3D cube (nx, ny, nz) [float64]
+bz = dd.get_var("b_z", snap, x=slice(2, 12), y=slice(0, 10), z=2, method="linear")  # 2D subdomain
 ```
 
 `dd.snaps` lists IDs with complete output by file size. `dd.announced_snaps` lists IDs advertised by the descriptor. An actively written, preallocated file can reach its final length before its contents are ready. Analyze finalized output directories or snapshots that the run has published atomically. The reader accepts `.dbl` and `.flt`, both byte orders and both PLUTO binary layouts. When both descriptors exist, `.dbl` is preferred. Pass `format="flt"` to choose single-precision output.
