@@ -221,13 +221,32 @@ def test_values(runs):
             continue
         interior = np.s_[:, :, 4:-4]
         expected = np.asarray(reference[interior], dtype=np.float64)
-        error = np.abs(pluto.get_var(name, 1, dtype="float64")[interior] - expected)
+        actual = pluto.get_var(name, 1, dtype="float64", centered=True)[interior]
+        error = np.abs(actual - expected)
         valid = np.isfinite(error)
         scale = np.median(np.abs(expected[valid]))
         tolerance = 0.1 if name in nested else 0.04
         assert np.median(error[valid]) <= tolerance * scale, name
         compared += 1
     assert compared > 200
+
+
+def test_current_on_edges(runs):
+    """J and curl B are on the same edges, and PLUTO also has the first Y and Z ones."""
+    bifrost, pluto = runs
+    for name in ("j_x", "j_y", "j_z", "curlb_z", "absj_x"):
+        location = bifrost.get_location(name)
+        assert pluto.get_location(name) == location
+        indices = []
+        grids = (data.get_grid(location=location) for data in runs)
+        for expected, actual in zip(*grids):
+            nearest = np.abs(actual[:, None] - expected).argmin(axis=0)
+            np.testing.assert_allclose(actual[nearest], expected, atol=1e-5)
+            indices.append(nearest)
+        interior = np.s_[2:-2, 2:-2, 4:-4]
+        expected = bifrost.get_var(name, 1)[interior]
+        error = np.abs(pluto.get_var(name, 1)[np.ix_(*indices)][interior] - expected)
+        assert np.median(error) < 0.02 * np.median(np.abs(expected)), name
 
 
 def describe(result):

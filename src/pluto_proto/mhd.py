@@ -82,7 +82,8 @@ def _bhat(ctx, box, axis):
 
 
 def _theta(ctx, box):
-    current = ctx.value("modj", box)
+    # The angle needs the three components of J at the same point.
+    current = _norm(ctx, box, "j")
     cosine = np.zeros_like(current)
     for i in range(3):
         cosine += _quotient(_component(ctx, "j", i, box), current) * ctx.value(
@@ -360,6 +361,14 @@ for _vector, _unit, _label, _horizontal, _total in (
                 f"{_prefix} of the {_label}.",
                 partial(_norm, vector=_vector, dimensions=_dimensions),
             )
+
+for _name, _vector in (("modcurlb", "curlb"), ("modj", "j")):
+    _unit, _text, _ = MHD_RECIPES[_name]
+    MHD_RECIPES[_name] = (
+        _unit,
+        _text,
+        lambda ctx, box, vector=_vector: ctx.curl_b_magnitude(vector, box),
+    )
 
 for _axis, _direction in enumerate(AXES):
     MHD_RECIPES.update(

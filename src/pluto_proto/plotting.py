@@ -1,11 +1,13 @@
 """Bifrost-style cuts and projections, drawn with imshow on uniform axes."""
 
 from dataclasses import dataclass
+from difflib import get_close_matches
+from inspect import signature
 from pathlib import Path
 
 import numpy as np
 
-from .mesh import AXES, location_axis
+from .mesh import AXES
 from .plot_naming import megametres, plane_label, publish
 from .selection import Samples
 from .units import unit_label
@@ -83,6 +85,26 @@ def _projection_bounds(data, axis, physical, indexed, bounds, coord_units):
     return faces[start], faces[stop]
 
 
+def check_options(caller, options, *functions):
+    """Reject misspelled options before reading data, suggesting the closest one."""
+    from matplotlib.artist import ArtistInspector
+    from matplotlib.axes import Axes
+    from matplotlib.image import AxesImage
+
+    known = {
+        name
+        for function in (*functions, Axes.imshow)
+        for name in signature(function).parameters
+        if not name.startswith("_")
+    }
+    known.update(ArtistInspector(AxesImage).get_setters())
+    for name in options:
+        if name not in known and not name.startswith("_"):
+            close = get_close_matches(name, known, n=1)
+            hint = f"; did you mean {close[0]!r}?" if close else ""
+            raise TypeError(f"{caller}() got an unexpected option {name!r}{hint}")
+
+
 def default_cut(data, physical, indexed, los, coord_units):
     """Select the only plane of a 2D run when no cut was requested.
 
@@ -135,7 +157,7 @@ def read_plane(
     bounds=None,
     coord_units="solar",
     units=None,
-    centered=True,
+    centered=None,
     method="nearest",
     engine="auto",
     _preloaded=None,
@@ -195,7 +217,7 @@ def read_plane(
             bounds=bounds,
             units=units,
             coord_units=coord_units,
-            centered=centered,
+            centered=centered is None or centered,
             engine=engine,
             region=region,
         )
@@ -206,7 +228,7 @@ def read_plane(
     centers = tuple(samples[i][part] for i, part in zip(transverse, region))
     values, centers = _uniform_plane(values, centers)
     extent = []
-    normal = location_axis(location)
+    staggered = data.mesh.staggered(location)
     for i, part, positions in zip(transverse, region, centers):
         if positions.size > 1:
             half = 0.5 * (positions[1] - positions[0])
@@ -214,7 +236,7 @@ def read_plane(
             continue
         # A single sample has no spacing, so draw the width of its cell.
         faces = data._coordinate(i, faces=True, units=coord_units)
-        if i == normal:
+        if i in staggered:
             faces = np.r_[faces[0], mesh_edges[i], faces[-1]]
         extent.extend((faces[part.start], faces[part.stop]))
     return Plane(
@@ -249,12 +271,16 @@ def set_titles(ax, data, plane, coord_units):
     return ax.set_title(position, loc="left"), ax.set_title(time, loc="right")
 
 
-def overlay(ax, data, contours, snap, **read_options):
+def overlay(ax, data, contours, snap, background, **read_options):
+    """Draw contours, centered by default if the image of ``background`` is."""
     if not isinstance(contours, dict) or not isinstance(contours.get("var"), str):
         raise TypeError("contours must be a mapping with a 'var' name")
     options = dict(contours)
     var = options.pop("var")
-    read_options["centered"] = options.pop("centered", True)
+    centered = read_options.get("centered") or (
+        data.get_location(background, snap) == "center"
+    )
+    read_options["centered"] = options.pop("centered", centered)
     read_options["units"] = options.pop("units", read_options.get("units"))
     plane = read_plane(data, var, snap, **read_options)
     return ax.contour(*plane.centers, plane.values.T, **options)
@@ -263,7 +289,7 @@ def overlay(ax, data, contours, snap, **read_options):
 def plot(
     data,
     var,
-    snap,
+    snap=None,
     *,
     los=None,
     x=None,
@@ -284,7 +310,7 @@ def plot(
     title=True,
     minor_ticks=True,
     contours=None,
-    centered=True,
+    centered=None,
     png=False,
     dpi=300,
     overwrite=False,
@@ -294,9 +320,19 @@ def plot(
     _preloaded=None,
     **image_options,
 ):
-    """Draw a cut or streamed projection with the Bifrost Proto display presets.
+    """Draw a cut or a LOS integral with the Bifrost Proto display presets.
 
-    A cut needs one scalar selector, except in 2D runs, which have a single plane.
+    A cut needs one fixed coordinate, such as ``z=2`` or ``iz=10``, except in 2D runs,
+    which have a single plane. Slices on the other axes crop the image. ``los="z"``
+    draws the integral along an axis instead, limited to ``bounds``.
+
+    Variables are drawn where they are located on the mesh. ``centered=True`` moves
+    face and edge variables to cell centers. ``contours`` is a mapping with the
+    ``var`` to overlay and options of ``Axes.contour``. Options that are not listed go
+    to ``Axes.imshow``, such as ``cmap``, ``norm``, ``vmin`` and ``vmax``.
+
+    Return the figure, the axes and the image.
+
     Stretched axes are interpolated to uniform spacing and shown with ``imshow``.
     LOS integrals use the native cells and are interpolated afterwards.
 
@@ -310,6 +346,7 @@ def plot(
     from .labels import latex_varname, reference_name
     from .plot_defaults import resolve_style
 
+    check_options("plot", image_options, plot)
     if los is None and los_stream:
         raise ValueError("los_stream requires a LOS projection")
     if los is not None and contours is not None:
@@ -399,7 +436,7 @@ def plot(
         set_titles(ax, data, plane, coord_units)
     if contours is not None:
         ax._pluto_contours = overlay(
-            ax, data, contours, plane.snapshot.number, **read_options
+            ax, data, contours, plane.snapshot.number, var, **read_options
         )
     if cbar:
         label = label if not unit else f"{label} ({unit})"

@@ -4,7 +4,8 @@
 
 Names, aliases, units, unit labels, LaTeX symbols, color presets, file names and response tables must match Bifrost Proto. `tests/test_bifrost_parity.py` writes the same fields in both formats and compares the two packages; it is skipped if `bifrost-proto` is not installed. Differences that are intended:
 
-- `b`, `u`, `j` and `e` are at cell centers. In Bifrost they are at faces or edges.
+- `b`, `u` and `e` are at cell centers. In Bifrost they are at faces or edges. PLUTO only stores the staggered magnetic field, so `j` and `curlb` are the only derived quantities on edges.
+- `modj` and `modcurlb` average the squares of the edge components. Bifrost interpolates the components to centers first.
 - `units="code"` replaces `units="bifrost"`.
 - Every axis can be stretched, so `uniform` and the images resample any of them.
 - Recipes registered by the user receive one argument, because evaluation runs in blocks.
@@ -12,6 +13,8 @@ Names, aliases, units, unit labels, LaTeX symbols, color presets, file names and
 ## Numerical methods
 
 - Derivatives use three points of the actual mesh, one-sided at nonperiodic boundaries. Cuts and blocks use their true neighbours. Derivatives along inactive axes are zero.
+- On edges, `j` and `curlb` are differences between the two cells that share the edge. Their discrete divergence vanishes to rounding. The outer edges of a nonperiodic axis repeat the nearest interior difference.
+- Quantities that combine `j` with `b` or `u`, such as `lf_*` and `theta_jb`, use the centered current. On a uniform mesh it equals the mean of the four edges.
 - `divb` is the finite-volume divergence of the staggered field, subtracted in double precision.
 - Recipes compute in `float64`. Results are converted to `float32` at the end unless `dtype` says otherwise.
 - LOS integrals accumulate in `float64` with the length of each cell inside `bounds`.

@@ -21,7 +21,15 @@ from .plot_naming import (
     publish,
     region_suffix,
 )
-from .plotting import _selectors, default_cut, overlay, read_plane, set_titles
+from .plotting import (
+    _selectors,
+    check_options,
+    default_cut,
+    overlay,
+    plot,
+    read_plane,
+    set_titles,
+)
 from .scan import prepare_scan
 from .selection import physical_range
 
@@ -49,7 +57,7 @@ def _scan_frames(data, var, snap, scan, every, options):
     spec = data._spec(name, snapshot)
     coord_units = options.get("coord_units", "solar")
     grid = data.get_grid(
-        location="center" if options.get("centered", True) else spec.location,
+        location="center" if options.get("centered") else spec.location,
         units=coord_units,
     )
     axis = AXES.index(scan)
@@ -220,9 +228,19 @@ def movie(
     contours=None,
     **options,
 ):
-    """Stream a slice, spatial scan or LOS sequence to an H.264 MP4 file."""
+    """Write an MP4 of a cut in time, a spatial scan or a LOS integral.
+
+    ``snapshots`` is a sequence of snapshot numbers, by default all of them, or a
+    single one with ``scan``. Cuts, ``los``, ``bounds`` and ``contours`` work as in
+    ``plot()``, which also takes the remaining options, such as ``units`` or ``cmap``.
+
+    ``scan="z"`` moves the cut along an axis, every ``every`` samples. The file goes
+    to ``movies/`` with a descriptive name, unless ``output`` or ``output_dir`` are
+    given. The color scale is that of the first frame. Return the path of the file.
+    """
     import matplotlib.pyplot as plt
 
+    check_options("movie", options, movie, plot)
     if scan is not None and los is not None:
         raise ValueError("scan and los cannot be combined")
     if los is not None and contours is not None:
@@ -342,7 +360,13 @@ def movie(
                             set_titles(ax, data, plane, coord_units)
                         if contours is not None:
                             return overlay(
-                                ax, data, contours, snap, **positions, **read_options
+                                ax,
+                                data,
+                                contours,
+                                snap,
+                                var,
+                                **positions,
+                                **read_options,
                             )
                         return None
 

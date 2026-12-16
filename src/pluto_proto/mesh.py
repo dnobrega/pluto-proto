@@ -7,6 +7,15 @@ from pathlib import Path
 import numpy as np
 
 AXES = "xyz"
+_STAGGERED = {
+    "center": (),
+    "xface": (0,),
+    "yface": (1,),
+    "zface": (2,),
+    "xedge": (1, 2),
+    "yedge": (0, 2),
+    "zedge": (0, 1),
+}
 
 
 def location_axis(location):
@@ -110,10 +119,20 @@ class CartesianMesh:
     def shape(self):
         return tuple(axis.size for axis in self.centers)
 
-    def coordinates(self, location):
-        normal = location_axis(location)
+    def staggered(self, location):
+        """Return the axes sampled at cell faces. Edges ignore inactive axes."""
+        if location not in _STAGGERED:
+            raise ValueError(f"Unknown mesh location {location!r}")
         return tuple(
-            self.faces[i] if i == normal else self.centers[i] for i in range(3)
+            i
+            for i in _STAGGERED[location]
+            if i < self.dimensions or location.endswith("face")
+        )
+
+    def coordinates(self, location):
+        staggered = self.staggered(location)
+        return tuple(
+            self.faces[i] if i in staggered else self.centers[i] for i in range(3)
         )
 
     def location_shape(self, location):

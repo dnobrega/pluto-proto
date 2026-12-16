@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from .diagnostics import Evaluation
-from .mesh import AXES, location_axis
+from .mesh import AXES
 from .selection import box_shape, tiles
 from .units import integration_factor
 
@@ -162,7 +162,7 @@ def _bounds(data, axis, interval, coord_units):
 def integrate_los(
     data,
     var,
-    snap,
+    snap=None,
     *,
     los="z",
     bounds=None,
@@ -173,7 +173,11 @@ def integrate_los(
     engine="auto",
     region=None,
 ):
-    """Integrate with native cell widths and return a map or a mapping of maps.
+    """Integrate one or several variables along an axis, with the native cell widths.
+
+    ``var`` is a name, which returns a map, or a list of names, which returns a
+    mapping of maps. ``bounds`` limits the path and ``region`` crops the map with two
+    index slices.
 
     With ``units="solar"`` the path length is in cm, so ``b_z`` gives G cm and
     ``u_z`` gives km s^-1 cm. ``get_units(var, integrated=True)`` has the label.
@@ -214,8 +218,8 @@ def integrate_los(
     for i, requested in enumerate(variables):
         name = data._canonical(requested, snapshot)
         spec = data._spec(name, snapshot)
-        normal = location_axis(spec.location)
-        if normal is not None and not centered:
+        face = spec.location.endswith("face")
+        if face and not centered:
             raise ValueError(f"Use centered=True to integrate the face field {name!r}")
         if spec.unit == "emissivity":
             data.config.units.convert(
@@ -223,11 +227,11 @@ def integrate_los(
             )  # Validate the unit system.
             instruments.append((i, response(data, name)))
         else:
-            raw = ctx.raw(spec.raw) if normal is None else None
+            raw = None if face else ctx.raw(spec.raw)
             source = ctx.storage if raw is not None else "code"
             factor = data.config.units.convert(spec.unit, source, units)
             factor *= integration_factor(spec.unit, units)
-            ordinary.append((i, name, raw, normal, factor))
+            ordinary.append((i, name, raw, spec.location, factor))
 
     # Separate maps stay contiguous and do not keep the other channels in memory.
     accum = [np.zeros(plane, dtype=np.float64, order="F") for _ in variables]
@@ -274,13 +278,11 @@ def integrate_los(
                 for part, start in zip(tile, starts)
             )
             image = tuple(tile[i] for i in axes)
-            for i, name, raw, normal, factor in ordinary:
+            for i, name, raw, location, factor in ordinary:
                 if raw is not None:
                     local = ctx.maps.field(raw)[box]
-                elif normal is not None:
-                    local = ctx.center_faces(normal, box)
                 else:
-                    local = ctx.value(name, box)
+                    local = ctx.centered(name, location, box)
                 accum[i][image] += factor * np.einsum(
                     equation, local, weighted[box[axis]], dtype=np.float64
                 )

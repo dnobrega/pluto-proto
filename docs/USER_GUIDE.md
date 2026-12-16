@@ -57,7 +57,17 @@ x, y, z = dd.get_grid(x=slice(2, 12), iz=slice(0, 20))
 
 `get_dx1d()`, `get_dy1d()` and `get_dz1d()` return the spacing between centers, or the cell widths with `cell_width=True`. `get_dx()`, `get_dy()` and `get_dz()` return their mean. `get_xf()`, `get_yf()` and `get_zf()` return the cell edges.
 
-`b_x`, `b_y` and `b_z` refer to cell centers. `b_x_face`, `b_y_face` and `b_z_face` are the staggered fields, with one more sample along their axis, and `centered=True` averages them to centers.
+`b_x`, `b_y` and `b_z` refer to cell centers. `b_x_face`, `b_y_face` and `b_z_face` are the staggered fields, with one more sample along their axis.
+
+`j_x`, `j_y`, `j_z` and `curlb_*` are on cell edges if the run stores `Bx1s`, `Bx2s` and `Bx3s`, as in Bifrost Proto. They have one more sample along the other two axes, and current sheets keep their width and peak. Without those fields they are at centers. `dd.get_location("j_x")` says where a variable is and `dd.get_grid(location="xedge")` returns its coordinates.
+
+`centered=True` moves any variable to cell centers, for example to combine it with `tg` or `u_x`:
+
+```python
+jz = dd.get_var("j_z", snap, centered=True)  # Same shape as tg
+```
+
+`modj` and `modcurlb` are always at centers. They average the squares of the edge values, so `modj**2` integrates to the same total as the edges. `j_*` at centers does not: in a sheet one cell wide it has half the peak.
 
 ### Uniform samples
 
@@ -125,7 +135,7 @@ dd.movie("tg", dd.snaps, z=2, fps=12)
 dd.movie("b_z", snap, scan="z", z=slice(0, 20), every=4)
 ```
 
-A plot needs one fixed coordinate, except in 2D runs. Slices on the other axes crop the image. Colormaps and ranges are those of Bifrost Proto; change them with `cmap`, `norm`, `vmin` and `vmax`, or get them with `dd.get_plot_preset("tg")`. `plot()` returns the figure, the axes and the image.
+A plot needs one fixed coordinate, except in 2D runs. Variables are drawn where they are on the mesh, unless you pass `centered=True`. Slices on the other axes crop the image. Colormaps and ranges are those of Bifrost Proto; change them with `cmap`, `norm`, `vmin` and `vmax`, or get them with `dd.get_plot_preset("tg")`. `plot()` returns the figure, the axes and the image.
 
 Stretched axes are interpolated as with `uniform=True`, so the image loses detail where cells are smaller than the mean spacing. Its limits extend half a pixel beyond the first and last centers, as in Bifrost Proto, and can differ slightly from the edges of the mesh.
 

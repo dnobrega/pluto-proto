@@ -1,5 +1,7 @@
 """Evaluate one tile of a snapshot in PLUTO code units."""
 
+from itertools import product
+
 import numpy as np
 
 from .custom import evaluate
@@ -7,7 +9,7 @@ from .io.binary import SnapshotMaps
 from .memo import Memo
 from .mesh import AXES, location_axis
 from .mhd import MHD_RECIPES, total_poynting
-from .operators import derivative, divergence_ct, face_box
+from .operators import derivative, divergence_ct, face_box, face_derivative
 from .registry import ABSOLUTE_SOURCES, QUANTITIES, canonical
 from .selection import box_shape
 from .units import ATOMIC_MASS, BOLTZMANN
@@ -74,6 +76,19 @@ class Evaluation:
                 source if scale == 1.0 else np.multiply(source, scale, dtype=np.float64)
             )
         return self.reuse(name, box, lambda: self._compute(name, spec, box))
+
+    def centered(self, name, location, box):
+        """Evaluate a quantity at cell centers, wherever it is located."""
+        if location.endswith("face"):
+            return self.center_faces(location_axis(location), box)
+        return self.value(name, box)
+
+    def native(self, name, location, box):
+        """Evaluate a derived quantity where it is located on the mesh."""
+        if not location.endswith("edge"):
+            return self.value(name, box)
+        values = self.edge_curl(AXES.index(name[-1]), box)
+        return np.abs(values) if name in ABSOLUTE_SOURCES else values
 
     def _compute(self, name, spec, box):
         if spec.getter is not None:
@@ -256,6 +271,73 @@ class Evaluation:
         first = self.partial(field, k, j, box)
         first -= self.partial(field, j, k, box)
         return first
+
+    def edge_curl(self, component, box):
+        """Return a component of curl B on cell edges, from the CT face fields.
+
+        Each derivative is the difference between the two cells that share the edge,
+        so a current sheet keeps its width and its peak.
+        """
+        result = np.zeros(box_shape(box), dtype=np.float64, order="F")
+        j, k = (component + 1) % 3, (component + 2) % 3
+        dimensions = self.data.mesh.dimensions
+        for field, axis, add in ((k, j, np.add), (j, k, np.subtract)):
+            if axis >= dimensions:
+                continue
+            # The field along an inactive axis has no faces: it is already on the edge.
+            name = f"b_{AXES[field]}" + ("_face" if field < dimensions else "")
+            if field >= dimensions and not self._component_available("b", field):
+                continue
+            part = face_derivative(
+                lambda roi, name=name: self.value(name, roi),
+                box,
+                axis,
+                self.data._face_stencils[axis],
+            )
+            add(result, part, out=result)
+        return result
+
+    def curl_b_magnitude(self, vector, box):
+        """Return |curl B| or |J| at cell centers.
+
+        Components on edges contribute the mean of their squares. The mean of the
+        components would halve the dissipation of a sheet that is one cell wide.
+        """
+        result = np.zeros(box_shape(box), dtype=np.float64, order="F")
+        for axis, direction in enumerate(AXES):
+            name = f"{vector}_{direction}"
+            location = self.data._spec(name, self.snapshot).location
+            if not location.endswith("edge"):
+                np.hypot(result, self.value(name, box), out=result)
+                continue
+            staggered = self.data.mesh.staggered(location)
+            contiguous = all((box[i].step or 1) == 1 for i in staggered)
+            if contiguous:
+                # Evaluate the edges of the tile once, not once per corner.
+                padded = tuple(
+                    slice(part.start, part.stop + 1) if i in staggered else part
+                    for i, part in enumerate(box)
+                )
+                edges = self.edge_curl(axis, padded)
+            square = np.zeros_like(result)
+            for shifts in product((0, 1), repeat=len(staggered)):
+                shift = dict(zip(staggered, shifts))
+                if contiguous:
+                    corner = edges[
+                        tuple(
+                            slice(shift[i], shift[i] + n) if i in shift else slice(None)
+                            for i, n in enumerate(result.shape)
+                        )
+                    ]
+                else:
+                    roi = box
+                    for i, high in shift.items():
+                        roi = face_box(roi, i, high=high)
+                    corner = self.edge_curl(axis, roi)
+                square += np.square(corner)
+            square /= 2 ** len(staggered)
+            np.hypot(result, np.sqrt(square, out=square), out=result)
+        return result
 
     def mhd_vector(self, name, box):
         axis = AXES.index(name[-1])

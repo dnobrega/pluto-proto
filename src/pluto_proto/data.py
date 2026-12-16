@@ -3,7 +3,8 @@
 import re
 from contextlib import contextmanager
 from dataclasses import replace
-from functools import cached_property
+from functools import cached_property, wraps
+from inspect import Signature, signature
 from operator import index
 from pathlib import Path
 
@@ -11,9 +12,12 @@ import numpy as np
 
 from .diagnostics import Evaluation
 from .io.binary import BinaryIndex, Snapshot
+from .los import emissivity, integrate_los, response
 from .memo import Memo
 from .mesh import AXES, CartesianMesh, location_axis
-from .operators import derivative_stencil
+from .movie import movie
+from .operators import derivative_stencil, face_stencil
+from .plotting import plot
 from .registry import (
     INSTRUMENTS,
     QUANTITIES,
@@ -26,7 +30,23 @@ from .selection import Samples, Selection, copy_scaled, uniform_axes
 from .units import RunConfig, unit_kind, unit_label
 from .units import unit_type as unit_category
 
+_CURRENT = re.compile(r"(abs)?(j|curlb)_[xyz]")
 _RESPONSE = re.compile(r"aia\d{2,3}|eui\d{3}|xrt_[a-z]+")
+
+
+def _method(function):
+    """Turn a function of the run into a method with its signature and docstring."""
+    first, *others = signature(function).parameters.values()
+
+    @wraps(function)
+    def method(self, *args, **options):
+        return function(self, *args, **options)
+
+    method.__signature__ = Signature(
+        [first.replace(name="self")]
+        + [option for option in others if not option.name.startswith("_")]
+    )
+    return method
 
 
 class PlutoData:
@@ -191,21 +211,39 @@ class PlutoData:
         )
 
     def get_x(self, *, x=None, ix=None, **options):
+        """Return the X coordinate of the cell centers, in Mm by default.
+
+        ``x`` and ``ix`` select samples as in ``get_var()``, which shares the
+        options ``units``, ``coord_units``, ``method`` and ``uniform``.
+        """
         return self._axis_values(0, x, ix, **options)
 
     def get_y(self, *, y=None, iy=None, **options):
+        """Return the Y coordinate of the cell centers, in Mm by default.
+
+        ``y`` and ``iy`` select samples as in ``get_var()``, which shares the
+        options ``units``, ``coord_units``, ``method`` and ``uniform``.
+        """
         return self._axis_values(1, y, iy, **options)
 
     def get_z(self, *, z=None, iz=None, **options):
+        """Return the Z coordinate of the cell centers, in Mm by default.
+
+        ``z`` and ``iz`` select samples as in ``get_var()``, which shares the
+        options ``units``, ``coord_units``, ``method`` and ``uniform``.
+        """
         return self._axis_values(2, z, iz, **options)
 
     def get_xf(self, *, x=None, ix=None, **options):
+        """Return the X coordinate of the cell faces. See ``get_x()``."""
         return self._axis_values(0, x, ix, faces=True, **options)
 
     def get_yf(self, *, y=None, iy=None, **options):
+        """Return the Y coordinate of the cell faces. See ``get_y()``."""
         return self._axis_values(1, y, iy, faces=True, **options)
 
     def get_zf(self, *, z=None, iz=None, **options):
+        """Return the Z coordinate of the cell faces. See ``get_z()``."""
         return self._axis_values(2, z, iz, faces=True, **options)
 
     def get_grid(
@@ -228,13 +266,13 @@ class PlutoData:
 
         ``uniform`` gives the coordinates of ``get_var(..., uniform=...)``.
         """
-        normal = location_axis(location)
+        staggered = self.mesh.staggered(location)
         return tuple(
             self._axis_values(
                 i,
                 physical,
                 indexed,
-                faces=i == normal,
+                faces=i in staggered,
                 units=units,
                 coord_units=coord_units,
                 method=method,
@@ -245,30 +283,46 @@ class PlutoData:
         )
 
     def get_dx1d(self, *, x=None, ix=None, cell_width=False, **options):
+        """Return the spacing between cell centers along X, in Mm by default.
+
+        ``cell_width=True`` returns the width of the cells. See ``get_x()``.
+        """
         return self._axis_values(
             0, x, ix, spacing=True, cell_width=cell_width, **options
         )
 
     def get_dy1d(self, *, y=None, iy=None, cell_width=False, **options):
+        """Return the spacing between cell centers along Y, in Mm by default.
+
+        ``cell_width=True`` returns the width of the cells. See ``get_y()``.
+        """
         return self._axis_values(
             1, y, iy, spacing=True, cell_width=cell_width, **options
         )
 
     def get_dz1d(self, *, z=None, iz=None, cell_width=False, **options):
+        """Return the spacing between cell centers along Z, in Mm by default.
+
+        ``cell_width=True`` returns the width of the cells. See ``get_z()``.
+        """
         return self._axis_values(
             2, z, iz, spacing=True, cell_width=cell_width, **options
         )
 
     def get_dx(self, **options):
+        """Return the mean of ``get_dx1d()``."""
         return float(np.mean(self.get_dx1d(**options)))
 
     def get_dy(self, **options):
+        """Return the mean of ``get_dy1d()``."""
         return float(np.mean(self.get_dy1d(**options)))
 
     def get_dz(self, **options):
+        """Return the mean of ``get_dz1d()``."""
         return float(np.mean(self.get_dz1d(**options)))
 
     def get_t(self, snap, *, units="solar"):
+        """Return the time of a snapshot, in seconds by default."""
         return self._snapshot(snap).time * self.config.units.convert(
             "time", "code", units
         )
@@ -447,6 +501,8 @@ class PlutoData:
             spec = replace(spec, location="center" if block is None else block.location)
         if spec is None:
             spec = QUANTITIES.get(name)
+            if spec is not None and self._on_edges(name, spec, snapshot):
+                spec = replace(spec, location=f"{name[-1]}edge")
         if spec is not None:
             return spec
         if name in snapshot.blocks:
@@ -460,6 +516,27 @@ class PlutoData:
             return Quantity(f"Local {name.upper()} emissivity", "emissivity")
         raise UnknownVariableError(
             f"Unknown variable {name!r} for snapshot {snapshot.number}"
+        )
+
+    def _on_edges(self, name, spec, snapshot):
+        """Whether the faces give this component of J or curl B on cell edges."""
+        if not _CURRENT.fullmatch(name) or any(
+            key in snapshot.blocks for key in spec.raw
+        ):
+            return False
+        source = name.removeprefix("abs")
+        if source != name and (
+            source in self._registered
+            or any(key in snapshot.blocks for key in QUANTITIES[source].raw)
+        ):
+            return False
+        transverse = [
+            i for i in range(self.mesh.dimensions) if i != AXES.index(name[-1])
+        ]
+        return bool(transverse) and all(
+            f"bx{i + 1}s" in snapshot.blocks
+            and not {f"b_{AXES[i]}", f"b_{AXES[i]}_face"} & self._registered.keys()
+            for i in transverse
         )
 
     def variables(self, query=None, *, snap=None, include_aliases=False):
@@ -510,6 +587,7 @@ class PlutoData:
         return sorted(matches)
 
     def get_location(self, var, snap=None):
+        """Return where a variable is located: ``center``, ``xface``, ``xedge``..."""
         snapshot = self._metadata_snapshot(snap)
         return self._spec(self._canonical(var, snapshot), snapshot).location
 
@@ -539,7 +617,7 @@ class PlutoData:
         box = tuple(slice(n - 1, n) for n in self.mesh.location_shape(spec.location))
         try:
             if name in QUANTITIES or name in self._registered:
-                ctx.value(name, box)
+                ctx.native(name, spec.location, box)
             elif ctx.raw(spec.raw) is None:
                 self._local_response(name, ctx, box)
         except (KeyError, ValueError, FileNotFoundError):
@@ -612,17 +690,22 @@ class PlutoData:
             **response,
         }
 
+    def _axis_stencils(self, build):
+        periods = (faces[-1] - faces[0] for faces in self.mesh.faces)
+        return tuple(
+            build(centers, period if periodic else None)
+            for centers, period, periodic in zip(
+                self.mesh.centers, periods, self.config.periodic
+            )
+        )
+
     @cached_property
     def _stencils(self):
-        return tuple(
-            derivative_stencil(
-                self.mesh.centers[i],
-                self.mesh.faces[i][-1] - self.mesh.faces[i][0]
-                if self.config.periodic[i]
-                else None,
-            )
-            for i in range(3)
-        )
+        return self._axis_stencils(derivative_stencil)
+
+    @cached_property
+    def _face_stencils(self):
+        return self._axis_stencils(face_stencil)
 
     def _selection(
         self,
@@ -717,8 +800,8 @@ class PlutoData:
             centered = center
         field = self._canonical(var, snapshot)
         spec = self._spec(field, snapshot)
-        normal = location_axis(spec.location) if centered else None
-        location = spec.location if normal is None else "center"
+        location = "center" if centered else spec.location
+        moved = location != spec.location
         selection = self._selection(
             location,
             (x, y, z),
@@ -728,7 +811,7 @@ class PlutoData:
             uniform_axes(uniform, uniform_z),
         )
         ctx = Evaluation(self, snapshot)
-        raw = ctx.raw(spec.raw) if normal is None else None
+        raw = None if moved else ctx.raw(spec.raw)
         view_key = selection.view_key
         source_units = ctx.storage if raw is not None else "code"
 
@@ -771,12 +854,12 @@ class PlutoData:
                 ctx.start_tile()
                 if raw is not None:
                     values = ctx.maps.field(raw)[box]
-                elif normal is not None:
-                    values = ctx.center_faces(normal, box)
+                elif moved:
+                    values = ctx.centered(field, spec.location, box)
                 elif self._is_response(field):
                     values = self._local_response(field, ctx, box)
                 else:
-                    values = ctx.value(field, box)
+                    values = ctx.native(field, location, box)
                 values = selection.sample(values, tile, box)
                 copy_scaled(values, expanded[tile], factor)
         return destination[()] if out is None and destination.ndim == 0 else destination
@@ -795,27 +878,15 @@ class PlutoData:
         return int(np.searchsorted(z, minimum))
 
     def _local_response(self, field, ctx, box):
-        from .los import emissivity
-
         return emissivity(self, field, ctx, box)
 
     def response_info(self, var):
         """Return the provenance recorded with an instrument response table."""
-        from .los import response
-
         return response(self, canonical(var)).metadata.copy()
 
-    def integrate_los(self, var, snap=None, **options):
-        """Integrate centered fields along a native Cartesian axis."""
-        from .los import integrate_los
-
-        return integrate_los(self, var, snap, **options)
-
-    def plot(self, var, snap=None, **options):
-        """Plot a cell-centered native cut or integrated image."""
-        from .plotting import plot
-
-        return plot(self, var, snap, **options)
+    integrate_los = _method(integrate_los)
+    plot = _method(plot)
+    movie = _method(movie)
 
     def get_var_name(self, var, *, latex=False, snap=None):
         """Get a canonical variable name or its Bifrost-style MathText label."""
@@ -836,9 +907,3 @@ class PlutoData:
         return get_plot_preset(
             self, name, self._spec(name, snapshot), units=units, los=los
         )
-
-    def movie(self, var, snapshots=None, **options):
-        """Stream a temporal or spatial MP4 from the same cuts as plot()."""
-        from .movie import movie
-
-        return movie(self, var, snapshots, **options)

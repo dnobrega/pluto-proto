@@ -389,7 +389,7 @@ def test_intermediates_are_computed_once_per_block(tmp_path, monkeypatch):
         first = dd.get_var("theta_jb", 7, iz=3)
         counts.clear()
         np.testing.assert_array_equal(dd.get_var("theta_jb", 7, iz=3), first)
-        dd.get_var("modj", 7, iz=3)
+        dd.get_var("bhat_x", 7, iz=3)
         assert not counts
         dd.register_variable("ne")(lambda f: 2.0 * f("nh"))
         ne, nh = (dd.get_var(name, 7, iz=3) for name in ("ne", "nh"))

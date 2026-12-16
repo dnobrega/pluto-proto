@@ -78,6 +78,45 @@ def derivative_stencil(centers, period=None):
     return indices, weights
 
 
+def face_stencil(centers, period=None):
+    """Difference between the two cells that share each face of an axis.
+
+    The outer faces of a nonperiodic axis repeat the nearest interior difference.
+    """
+    n = centers.size
+    if n == 1:
+        return np.zeros((2, 2), dtype=np.intp), np.zeros(2)
+    upper = np.arange(n + 1, dtype=np.intp)
+    if period is None:
+        upper = upper.clip(1, n - 1)
+        distance = centers[upper] - centers[upper - 1]
+    else:
+        upper %= n
+        distance = centers[upper] - centers[upper - 1]
+        distance[upper == 0] += period
+    return np.stack(((upper - 1) % n, upper), axis=1), 1.0 / distance
+
+
+def _runs(source, step):
+    """Group indices in evenly spaced runs, as (start, stop, slice) entries."""
+    breaks = np.flatnonzero(np.diff(source) != step) + 1
+    for start, stop in pairwise((0, *breaks.tolist(), source.size)):
+        yield start, stop, slice(int(source[start]), int(source[stop - 1]) + 1, step)
+
+
+def face_derivative(read, box, axis, stencil):
+    """Differentiate cell values across the faces selected by ``box`` on ``axis``."""
+    indices, weights = (part[box[axis]] for part in stencil)
+    result = np.empty(box_shape(box), dtype=np.float64, order="F")
+    step = box[axis].step or 1
+    for column, update in ((1, np.copyto), (0, np.ndarray.__isub__)):
+        for start, stop, part in _runs(indices[:, column], step):
+            local = (slice(None),) * axis + (slice(start, stop),)
+            update(result[local], read(box[:axis] + (part,) + box[axis + 1 :]))
+    result *= normal_vector(weights, axis)
+    return result
+
+
 def derivative(read, box, axis, stencil):
     indices, weights = stencil
     result = np.zeros(box_shape(box), dtype=np.float64, order="F")
@@ -100,15 +139,10 @@ def derivative(read, box, axis, stencil):
         source = local_indices[:, column]
         # A periodic stencil can cross the file seam. Group evenly spaced runs
         # instead of reading the entire axis for a small ROI at that boundary.
-        breaks = np.flatnonzero(np.diff(source) != step) + 1
-        for start, stop in pairwise((0, *breaks.tolist(), source.size)):
+        for start, stop, part in _runs(source, step):
             if source[start] == origin + start * step:
                 continue  # The sample itself: its difference from the center is zero.
-            target = (
-                box[:axis]
-                + (slice(int(source[start]), int(source[stop - 1]) + 1, step),)
-                + box[axis + 1 :]
-            )
+            target = box[:axis] + (part,) + box[axis + 1 :]
             local = (slice(None),) * axis + (slice(start, stop),)
             values = np.subtract(read(target), center[local], dtype=np.float64)
             np.multiply(
