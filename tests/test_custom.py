@@ -1,0 +1,250 @@
+"""Uniform resampling, registered variables and 2D runs."""
+
+import shutil
+from dataclasses import replace
+
+import numpy as np
+import pytest
+from test_pluto import CONFIG, write_grid, write_snapshot
+
+from pluto_proto import PlutoData
+
+STRETCHED = tuple(
+    np.r_[start, start + np.cumsum(np.geomspace(0.2, 1.0, n))]
+    for start, n in ((-2.0, 9), (0.0, 8), (0.5, 7))
+)
+
+
+def make_run(path, edges=STRETCHED, dimensions=3, extra=(), **options):
+    """Write linear fields, which linear interpolation and derivatives recover."""
+    centers = tuple(0.5 * (axis[1:] + axis[:-1]) for axis in edges)
+    x, y, z = np.meshgrid(*centers, indexing="ij")
+    fields = {
+        "rho": 2.0 + 0.1 * x + 0.2 * y + 0.3 * z,
+        "prs": 5.0 + 0.2 * x - 0.1 * y + 0.1 * z,
+        "vx1": 1.0 + y,
+        "vx2": z - x,
+        "vx3": 0.5 * x,
+        "Bx1": 1.0 + 2.0 * z,
+        "Bx2": 2.0 - x,
+        "Bx3": 3.0 + y,
+        "tr1": x + 2.0 * y + 3.0 * z,
+        **dict(extra),
+    }
+    write_grid(path, edges, dimensions)
+    write_snapshot(path, fields)
+    return PlutoData(path, config=replace(CONFIG, **options)), fields
+
+
+@pytest.mark.parametrize("memory_mib", [0.002, 64])
+def test_uniform_resampling_of_any_axis(tmp_path, memory_mib):
+    dd, _ = make_run(tmp_path)
+    dd._memory = int(memory_mib * 2**20)
+
+    def rho(x, y, z):
+        return 2.0 + 0.1 * x[:, None, None] + 0.2 * y[:, None] + 0.3 * z
+
+    options = {"units": "code", "dtype": "float64"}
+    native = dd.get_grid(units="code")
+    for uniform, changed in (
+        (True, "xyz"),
+        ("z", "z"),
+        ("xz", "xz"),
+        (("y",), "y"),
+        (False, ""),
+    ):
+        grid = dd.get_grid(units="code", uniform=uniform)
+        for axis, old, new in zip("xyz", native, grid):
+            expected = np.linspace(old[0], old[-1], old.size)
+            np.testing.assert_allclose(new, expected if axis in changed else old)
+            accessor = getattr(dd, f"get_{axis}")
+            np.testing.assert_array_equal(accessor(units="code", uniform=uniform), new)
+        values = dd.get_var("rho", 7, uniform=uniform, **options)
+        np.testing.assert_allclose(values, rho(*grid), rtol=1e-13)
+    # Regions, strides and reversed selections keep their own end points.
+    region = {"x": slice(-1.5, 1.0), "iy": slice(None, None, -1), "iz": slice(0, 7, 2)}
+    grid = dd.get_grid(units="code", uniform=True, **region)
+    assert grid[1][0] > grid[1][-1]
+    values = dd.get_var("rho", 7, uniform=True, **region, **options)
+    np.testing.assert_allclose(values, rho(*grid), rtol=1e-13)
+    spacing = dd.get_dx1d(x=region["x"], units="code", uniform=True)
+    np.testing.assert_allclose(spacing, grid[0][1] - grid[0][0])
+    assert np.ptp(dd.get_dx1d(x=region["x"])) > 0.0
+
+
+def test_uniform_of_faces_and_invalid_requests(tmp_path):
+    edges = STRETCHED
+    y, z = (0.5 * (axis[1:] + axis[:-1]) for axis in edges[1:])
+    face = edges[0][:, None, None] + y[:, None] * np.ones_like(z)
+    dd, _ = make_run(tmp_path, extra=[("Bx1s", face)])
+    values = dd.get_var("b_x_face", 7, units="code", dtype="float64", uniform="x")
+    x = dd.get_xf(units="code", uniform=True)
+    np.testing.assert_allclose(x, np.linspace(edges[0][0], edges[0][-1], x.size))
+    np.testing.assert_allclose(values, x[:, None, None] + y[:, None] * np.ones_like(z))
+    for error, options in (
+        ("name axes", {"uniform": "xw"}),
+        ("slice or a complete axis", {"x": [-1.0, 0.1], "method": "linear"}),
+        ("monotonic", {"ix": [0, 3, 1]}),
+    ):
+        with pytest.raises(ValueError, match=error):
+            dd.get_var("rho", 7, **{"uniform": True, **options})
+    with pytest.raises(ValueError, match="cell_width"):
+        dd.get_dx1d(cell_width=True, uniform=True)
+
+
+def test_figures_show_the_uniform_samples(tmp_path):
+    plt = pytest.importorskip("matplotlib.pyplot")
+    plt.switch_backend("Agg")
+    dd, _ = make_run(tmp_path)
+    for name in ("tg", "va", "tr1"):
+        units = "code" if name == "tr1" else "solar"
+        fig, _, image = dd.plot(name, 7, y=1.0, units=units)
+        expected = dd.get_var(name, 7, y=1.0, units=units, uniform=True)
+        np.testing.assert_allclose(image.get_array(), expected.T, rtol=1e-6)
+        plt.close(fig)
+
+
+def test_registered_stored_fields(tmp_path):
+    dd, fields = make_run(tmp_path)
+    with pytest.raises(ValueError, match="unregistered"):
+        dd.get_var("tr1", 7)
+    dd.register_variable(
+        "heating", storage_name="tr1", unit_type="energy_rate_density", aliases="qh"
+    )
+    scale = CONFIG.units.convert("energy_rate_density", "code", "solar")
+    values = dd.get_var("QH", 7, dtype="float64")
+    np.testing.assert_allclose(values, fields["tr1"] * scale)
+    info = dd.info("qh", 7)
+    assert (info["name"], info["source"], info["available"]) == ("heating", "tr1", True)
+    assert info["aliases"] == ["qh"] and info["units"] == "erg cm^-3 s^-1"
+    assert "heating" in dd.variables() and dd.variables("qh") == ["heating"]
+    assert dd.get_units("heating", integrated=True) == "erg cm^-2 s^-1"
+    assert dd.register_vector(
+        "w", storage_names=("vx1", "vx2", "vx3"), unit_type="velocity"
+    ) == ("w_x", "w_y", "w_z")
+    np.testing.assert_array_equal(dd.get_var("w_y", 7), dd.get_var("u_y", 7))
+
+    # Registrations belong to one instance.
+    other = PlutoData(tmp_path, config=CONFIG)
+    assert "heating" not in other.variables()
+    dd.register_variable("absent", unit_type="length")
+    assert not dd.info("absent", 7)["available"]
+    with pytest.raises(KeyError, match="requires an explicitly exported field"):
+        dd.get_var("absent", 7)
+    for error, name, options in (
+        ("Unknown unit_type", "new", {"unit_type": "speeed"}),
+        ("already names 'tg'", "new", {"aliases": ("temperature",)}),
+        ("already names 'heating'", "new", {"aliases": ("qh",)}),
+        ("needs a unit_type", "new", {"units": "cgs"}),
+        ("not a valid name", "aia193", {}),
+    ):
+        with pytest.raises(ValueError, match=error):
+            dd.register_variable(name, **options)
+    assert "new" not in dd.variables()
+    with pytest.raises(ValueError, match="must be 'temperature'"):
+        dd.register_variable("tg", unit_type="pressure")
+
+    # A new registration replaces the old one, without falling back to its field.
+    dd.register_variable("heating", storage_name="missing", unit_type="pressure")
+    assert not dd.info("heating", 7)["available"]
+    with pytest.raises(ValueError, match="Unknown variable"):
+        dd.get_var("qh", 7)
+    dd.register_variable("tg", storage_name="tr1")
+    np.testing.assert_allclose(dd.get_var("tg", 7, dtype="float64"), fields["tr1"])
+
+
+@pytest.mark.parametrize("memory_mib", [0.002, 64])
+def test_registered_recipes(tmp_path, memory_mib):
+    dd, fields = make_run(tmp_path)
+    dd._memory = int(memory_mib * 2**20)
+
+    @dd.register_variable("losses", unit_type="energy_rate_density", units="cgs")
+    def losses(f):
+        return 1e-22 * f("ne") * f("nh")
+
+    ne, nh = (dd.get_var(name, 7, dtype="float64") for name in ("ne", "nh"))
+    for units, factor in (("cgs", 1.0), ("si", 0.1)):
+        values = dd.get_var("losses", 7, units=units, dtype="float64")
+        np.testing.assert_allclose(values, 1e-22 * ne * nh * factor)
+    assert losses.__name__ == "losses" and dd.info("losses", 7)["source"] == "computed"
+
+    @dd.register_variable("slope", unit_type="magnetic_gradient", units="solar")
+    def slope(f):
+        return f.derivative("b_x", "z") + 0.0 * f.coordinate("z")
+
+    gauss = CONFIG.units.convert("magnetic", "code", "cgs")
+    np.testing.assert_allclose(dd.get_var("slope", 7), 2.0 * gauss, rtol=1e-6)
+    cut = dd.get_var("slope", 7, iy=2, iz=slice(None, None, 2))
+    np.testing.assert_allclose(cut, 2.0 * gauss, rtol=1e-6)
+
+    # Recipes can use unregistered stored fields and other recipes.
+    @dd.register_variable("combined")
+    def combined(f):
+        return f("tr1") * f("losses") + f.coordinate("x")
+
+    code = dd.get_var("losses", 7, units="code", dtype="float64")
+    x = dd.get_x(units="code")[:, None, None]
+    np.testing.assert_allclose(
+        dd.get_var("combined", 7, units="code", dtype="float64"),
+        fields["tr1"] * code + x,
+    )
+    dd.register_variable("wrong")(lambda f: f("rho").sum(axis=0)[:-1])
+    with pytest.raises(ValueError, match="element"):
+        dd.get_var("wrong", 7, units="code")
+    dd.register_variable("loop")(lambda f: 2.0 * f("loop"))
+    with pytest.raises(ValueError, match="itself"):
+        dd.get_var("loop", 7, units="code")
+    with pytest.raises(ValueError, match="cell centers"):
+        dd.register_variable("side", location="xface")(losses)
+
+
+def test_recipes_replace_official_quantities(tmp_path):
+    dd, _ = make_run(tmp_path, response_temperature_min=None)
+    before = dd.integrate_los("aia193", 7, engine="numpy")
+    assert before.max() > 0.0
+    with pytest.raises(KeyError, match="total electric field"):
+        dd.get_var("sp_z", 7)
+
+    @dd.register_variable("ne")
+    def electrons(f):
+        return 0.5 * 0.87 / 0.74 * f("nh")
+
+    half = dd.get_var("ne", 7, dtype="float64")
+    reference = PlutoData(tmp_path, config=dd.config)
+    np.testing.assert_allclose(half, 0.5 * reference.get_var("ne", 7, dtype="float64"))
+    assert np.all(dd.integrate_los("aia193", 7, engine="numpy") < before)
+    assert dd.info("ne")["units"] == "cm^-3"
+
+    # With E = -u x B the total flux is the ideal one.
+    for axis in "xyz":
+        dd.register_variable(f"e_{axis}")(lambda f, axis=axis: f(f"e_ideal_{axis}"))
+    for axis in "xyz":
+        np.testing.assert_allclose(
+            dd.get_var(f"sp_{axis}", 7, dtype="float64"),
+            reference.get_var(f"sp_ideal_{axis}", 7, dtype="float64"),
+            rtol=1e-10,
+            atol=1e-6,
+        )
+
+
+def test_two_dimensional_runs_need_no_cut(tmp_path):
+    plt = pytest.importorskip("matplotlib.pyplot")
+    plt.switch_backend("Agg")
+    dd, _ = make_run(tmp_path, (*STRETCHED[:2], np.array([0.0, 1.0])), 2)
+    _, ax, image = dd.plot("tg", 7, png=True, dpi=40)
+    expected = dd.get_var("tg", 7, iz=0, uniform=True)
+    np.testing.assert_allclose(image.get_array(), expected.T, rtol=1e-6)
+    assert ax.get_title(loc="left") == "" and ax.get_title(loc="right")
+    dd.plot("tg", 7, x=slice(-1, 1), contours={"var": "rho"}, png=True, dpi=40)
+    assert sorted(path.name for path in (tmp_path / "plots").iterdir()) == [
+        "tg_0007_XY.png",
+        "tg_0007_XY_x=-1.00-1.00.png",
+    ]
+    plt.close("all")
+    if shutil.which("ffmpeg"):
+        path = dd.movie("tg", [7], progress=False, dpi=40)
+        assert path.name == "tg_0007_0007_0001_XY.mp4"
+    cube = tmp_path / "cube"
+    cube.mkdir()
+    with pytest.raises(ValueError, match="Select one scalar cut"):
+        make_run(cube)[0].plot("tg", 7)

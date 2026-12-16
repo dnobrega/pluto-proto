@@ -105,7 +105,42 @@ dz_cell = dd.get_dz1d(cell_width=True)
 - Materialized `get_var()` outputs default to `float32`. `dtype="float64"` requests a double-precision result. `dtype="native"` returns a read-only basic view of a stored field in its storage units. `out=` accepts a writable destination of the selected shape and dtype, including mapped `.npy` arrays.
 - `b_x`, `b_y`, `b_z` refer to centers. `b_x_face`, `b_y_face`, `b_z_face` retain the corresponding `N+1` face axis. `centered=True` averages the two bounding native faces when the requested field lives on faces. `get_xf()`, `get_yf()`, and `get_zf()` return actual cell edges.
 - `divb` is the finite-volume divergence of the native CT face field. `divb_center`, `divu`, `curlb_x/y/z` and `modcurlu` use pointwise differences on the actual mesh. Near a nonperiodic physical boundary, the diagnostic uses a unilateral stencil. Internal cuts and tiles keep their true neighbours. CT subtracts the original face values in double precision before casting the result.
-- The static mesh keeps three spatial axes, using singleton axes for inactive dimensions. Spatial derivatives along inactive axes are zero. Curvilinear geometries and AMR need their own mesh operators.
+- The static mesh keeps three spatial axes, using singleton axes for inactive dimensions. In 2D runs, `plot()` and `movie()` use the only plane when no cut is given. Spatial derivatives along inactive axes are zero. Curvilinear geometries and AMR need their own mesh operators.
+
+### Uniform samples
+
+Any of the three axes of a PLUTO mesh can be stretched. `uniform=` interpolates the selected region linearly to the same number of evenly spaced samples, and the coordinate accessors take the same argument.
+
+```python
+tg = dd.get_var("tg", snap, uniform=True)  # All three axes
+x, y, z = dd.get_grid(uniform=True)
+cut = dd.get_var("b_z", snap, y=4.0, z=slice(0, 20), uniform="z")  # Only Z
+dz = dd.get_dz(z=slice(0, 20), uniform=True)
+```
+
+`uniform` accepts `True` or the axes to resample, such as `"z"` or `"xz"`. `uniform_z=True` is equivalent to `uniform="z"`, so Bifrost Proto scripts run unchanged. Each axis becomes uniform with its own spacing, so `dx`, `dy` and `dz` can still differ. Derived quantities are evaluated on the native mesh before interpolating. Linear interpolation does not conserve volume integrals and loses detail where cells are smaller than the new spacing, so use native samples for budgets. `integrate_los()` always does.
+
+### Your own variables
+
+`register_variable()` gives units, a label and aliases to a field that PLUTO wrote, or defines a new quantity with a recipe. Registered names work in `get_var()`, plots, movies and LOS integrals, and last as long as `dd`.
+
+```python
+dd.register_variable(
+    "heating", storage_name="q1", unit_type="energy_rate_density"
+)  # A user output of PLUTO
+
+
+@dd.register_variable("losses", unit_type="energy_rate_density", units="cgs")
+def losses(f):
+    return 1e-22 * f("ne") * f("nh")
+
+
+dd.plot("losses", snap, z=2.0)
+```
+
+A recipe receives its inputs and returns its result in `units`, which is `"code"` by default. `f("b_x")` reads any quantity at cell centers, `f.derivative("b_x", "z")` differentiates it on the native mesh and `f.coordinate("z")` returns the coordinate. Recipes run on tiles, so they must work element by element. `register_vector()` registers three stored components. `dd.get_unit_type("tg")` shows the category of an existing variable.
+
+Registering an official name changes where its values come from, also for the quantities derived from it. For example, a recipe for `ne` with partial ionization is used in the EUV and X-ray synthesis, and recipes for `e_x`, `e_y` and `e_z` provide the total electric field of `sp_z` and `eparb`. A stored field always has priority over a recipe.
 
 ## EUV and X-ray synthesis and plots
 

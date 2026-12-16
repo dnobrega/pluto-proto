@@ -16,6 +16,7 @@ LIGHT_SPEED = 2.99792458e10  # cm/s
 # Each entry gives the conversion from CGS and the corresponding label.
 _UNITS = {
     "length": ((1.0, "cm"), (1e-8, "Mm"), (1e-2, "m")),
+    "inverse_length": ((1.0, "cm⁻¹"), (1e8, "Mm⁻¹"), (1e2, "m⁻¹")),
     "time": ((1.0, "s"), (1.0, "s"), (1.0, "s")),
     "temperature": ((1.0, "K"), (1.0, "K"), (1.0, "K")),
     "density": ((1.0, "g/cm³"), (1.0, "g/cm³"), (1e3, "kg/m³")),
@@ -60,6 +61,16 @@ _UNIT_TYPES = {
     "magnetic": "magnetic_field",
     "emissivity": "instrument_emissivity",
 }
+
+
+def unit_kind(category):
+    """Return the conversion key of a public unit category."""
+    kinds = {unit_type(kind): kind for kind in _UNITS}
+    if category not in kinds:
+        raise ValueError(
+            f"Unknown unit_type {category!r}; choose one of {', '.join(sorted(kinds))}"
+        )
+    return kinds[category]
 
 
 def unit_type(kind):
@@ -171,7 +182,8 @@ class PlutoUnits:
             return 1.0
         if kind is None:
             raise ValueError(
-                f"Field units are unregistered; request the stored units ({source!r})"
+                f"Field units are unregistered; request the stored units ({source!r}) "
+                "or give the field a unit_type with register_variable()"
             )
         code = self._code_to_cgs(kind) if "code" in (source, target) else None
         from_cgs = (
@@ -194,6 +206,8 @@ class PlutoUnits:
             return 1.0
         if kind in ("length", "density", "speed"):
             return need("velocity" if kind == "speed" else kind)
+        if kind == "inverse_length":
+            return 1.0 / need("length")
         if kind in ("velocity_gradient", "time"):
             ratio = need("velocity") / need("length")
             return ratio if kind == "velocity_gradient" else 1.0 / ratio

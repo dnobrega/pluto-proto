@@ -54,8 +54,11 @@ def region_suffix(axis, physical, indexed, scale=1.0):
     return "".join(fragments)
 
 
-def plane_label(axis, los, bounds, physical, indexed, scale=1.0):
-    """Describe a cut or LOS projection, such as ``XY_z=2.00`` or ``YZ_los=x``."""
+def plane_label(axis, los, bounds, physical, indexed, scale=1.0, active=True):
+    """Describe a cut or LOS projection, such as ``XY_z=2.00`` or ``YZ_los=x``.
+
+    The only plane of a 2D run has no position, because its axis is not ``active``.
+    """
     physical, indexed = list(physical), list(indexed)
     if los is not None:
         if bounds is not None:
@@ -63,6 +66,8 @@ def plane_label(axis, los, bounds, physical, indexed, scale=1.0):
         return f"{PLANES[axis]}_los={los}" + region_suffix(
             None, physical, indexed, scale
         )
+    if not active:
+        return PLANES[axis] + region_suffix(axis, physical, indexed, scale)
     if physical[axis] is not None:
         mode = f"{AXES[axis]}={coordinate_label(physical[axis] * scale)}"
     else:

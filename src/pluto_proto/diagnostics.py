@@ -2,6 +2,7 @@
 
 import numpy as np
 
+from .custom import evaluate
 from .io.binary import SnapshotMaps
 from .mesh import AXES
 from .mhd import MHD_RECIPES, total_poynting
@@ -18,6 +19,16 @@ class Evaluation:
         self.snapshot = snapshot
         self.maps = SnapshotMaps(snapshot)
         self.storage = data.config.storage_units.get(snapshot.format, "code")
+        self.running = set()  # Registered recipes being evaluated.
+
+    def spec(self, name):
+        """Return the session registration of a quantity, or the official one."""
+        return self.data._registered.get(name) or QUANTITIES[name]
+
+    def provided(self, name):
+        """Whether a field is stored or has a recipe registered by the user."""
+        spec = self.spec(name)
+        return self.raw(spec.raw) is not None or spec.getter is not None
 
     def raw(self, candidates):
         for name in candidates:
@@ -26,7 +37,7 @@ class Evaluation:
         return None
 
     def value(self, name, box):
-        spec = QUANTITIES[name]
+        spec = self.spec(name)
         raw = self.raw(spec.raw)
         if raw is not None:
             source = self.maps.field(raw)[box]
@@ -34,6 +45,8 @@ class Evaluation:
             return (
                 source if scale == 1.0 else np.multiply(source, scale, dtype=np.float64)
             )
+        if spec.getter is not None:
+            return evaluate(self, name, spec, box)
         if spec.stored_only:
             raise KeyError(
                 f"{name!r} requires an explicitly exported field in snapshot {self.snapshot.number}"
@@ -71,7 +84,7 @@ class Evaluation:
         if name.startswith("sp_"):
             axis = AXES.index(name[-1])
             for i in {0, 1, 2} - {axis}:
-                if self.raw(QUANTITIES[f"e_{AXES[i]}"].raw) is None:
+                if not self.provided(f"e_{AXES[i]}"):
                     raise KeyError(
                         f"{name!r} requires the total electric field 'e_{AXES[i]}' in "
                         f"snapshot {self.snapshot.number}; use 'sp_ideal_{AXES[axis]}' "
@@ -121,8 +134,7 @@ class Evaluation:
         return np.multiply(self.maps.field(density)[box], factor, dtype=np.float64)
 
     def _component_available(self, field, axis):
-        raw = QUANTITIES[f"{field}_{AXES[axis]}"].raw
-        return self.raw(raw) is not None or (
+        return self.provided(f"{field}_{AXES[axis]}") or (
             field == "b" and f"bx{axis + 1}s" in self.snapshot.blocks
         )
 

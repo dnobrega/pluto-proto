@@ -62,6 +62,17 @@ def physical_range(positions, section):
     return start, stop
 
 
+def uniform_axes(uniform, uniform_z=False):
+    """Return which axes to resample, from True, "xz" or ("x", "z")."""
+    if uniform is True or uniform is False or uniform is None:
+        names = "xyz" if uniform else ""
+    else:
+        names = tuple(uniform)
+    if any(name not in ("x", "y", "z") for name in names):
+        raise ValueError("uniform must be a boolean or name axes, such as 'z' or 'xz'")
+    return "x" in names, "y" in names, "z" in names or bool(uniform_z)
+
+
 @dataclass(frozen=True)
 class Samples:
     lower: np.ndarray
@@ -124,13 +135,40 @@ class Samples:
             return cls(left, scalar)
         return cls(left, scalar, right, weight)
 
+    def uniform(self, positions):
+        """Interpolate to as many evenly spaced samples between the same end points.
+
+        Return the new samples and their coordinates. An axis that is already
+        uniform keeps its native samples.
+        """
+        if self.upper is not None or self.lower.size < 2:
+            if self.upper is not None and not self.scalar:
+                raise ValueError("uniform requires a slice or a complete axis")
+            return self, positions[self.lower]
+        old = positions[self.lower]
+        new = np.linspace(old[0], old[-1], old.size)
+        spacing = np.diff(old)
+        sign = 1.0 if old[-1] > old[0] else -1.0
+        if not np.all(sign * spacing > 0.0):
+            raise ValueError("uniform requires monotonic samples")
+        tolerance = 1e-3 * abs(new[1] - new[0])
+        if np.allclose(old, new, rtol=0.0, atol=tolerance):
+            return self, new
+        right = np.searchsorted(sign * old, sign * new, side="right")
+        right = right.clip(1, old.size - 1)
+        left = right - 1
+        weight = ((new - old[left]) / (old[right] - old[left])).clip(0.0, 1.0)
+        left = np.where(weight == 1.0, right, left)
+        right = np.where(weight == 0.0, left, right)
+        return Samples(self.lower[left], False, self.lower[right], weight), new
+
     def view_key(self):
         return None if self.upper is not None else _basic(self.lower)
 
     def bounds(self, chunk):
         li = self.lower[chunk]
         ri = li if self.upper is None else self.upper[chunk]
-        return slice(int(li.min()), int(ri.max()) + 1)
+        return slice(int(min(li.min(), ri.min())), int(max(li.max(), ri.max())) + 1)
 
     def apply(self, array, axis, offset, chunk):
         left = self.lower[chunk] - offset

@@ -9,12 +9,11 @@ import numpy as np
 
 from .mesh import AXES
 from .plotting import _region
-from .registry import canonical
 
 
 def _scan_region(data, var, snap, axis, selectors, options):
     snapshot = data._snapshot(snap)
-    spec = data._spec(canonical(var, snapshot.blocks), snapshot)
+    spec = data._spec(data._canonical(var, snapshot), snapshot)
     centered = options.get("centered", True)
     selection = data._selection(
         "center" if centered else spec.location,

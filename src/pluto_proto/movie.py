@@ -21,8 +21,7 @@ from .plot_naming import (
     publish,
     region_suffix,
 )
-from .plotting import _selectors, overlay, read_plane, set_titles
-from .registry import canonical
+from .plotting import _selectors, default_cut, overlay, read_plane, set_titles
 from .scan import prepare_scan
 from .selection import physical_range
 
@@ -46,7 +45,7 @@ def _scan_frames(data, var, snap, scan, every, options):
     if scan not in ("x", "y", "z"):
         raise ValueError("scan must be 'x', 'y' or 'z'")
     snapshot = data._snapshot(index(snap))
-    name = canonical(var, snapshot.blocks)
+    name = data._canonical(var, snapshot)
     spec = data._spec(name, snapshot)
     coord_units = options.get("coord_units", "solar")
     grid = data.get_grid(
@@ -238,6 +237,8 @@ def movie(
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         raise RuntimeError("FFmpeg with libx264 is required to create MP4 movies")
+    if scan is None:
+        (x, y, z), (ix, iy, iz) = default_cut(data, (x, y, z), (ix, iy, iz), los)
     selectors = {"x": x, "y": y, "z": z, "ix": ix, "iy": iy, "iz": iz}
     coord_units = options.get("coord_units", "solar")
     scale = megametres(data, coord_units)
@@ -256,7 +257,9 @@ def movie(
         if np.all(steps == steps[:1]):
             # A single frame has no cadence; Bifrost Proto writes 0001.
             label += f"_{steps[0] if steps.size else 1:04d}"
-        mode = plane_label(axis, los, bounds, physical, indexed, scale)
+        mode = plane_label(
+            axis, los, bounds, physical, indexed, scale, axis < data.mesh.dimensions
+        )
 
         def select(frame):
             return frame, selectors
@@ -281,7 +284,7 @@ def movie(
             return initial, {**selectors, "i" + scan: frame}
 
     snapshot = data._snapshot(initial)
-    name = canonical(var, snapshot.blocks)
+    name = data._canonical(var, snapshot)
     data._spec(name, snapshot)
     path = _destination(data.folder, f"{var}_{label}_{mode}.mp4", output, output_dir)
     if path.exists() and not overwrite:

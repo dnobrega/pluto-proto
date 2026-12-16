@@ -7,7 +7,6 @@ import numpy as np
 
 from .mesh import AXES, location_axis
 from .plot_naming import megametres, plane_label, publish
-from .registry import canonical
 from .selection import Samples
 from .units import unit_label
 
@@ -84,21 +83,28 @@ def _projection_bounds(data, axis, physical, indexed, bounds, coord_units):
     return faces[start], faces[stop]
 
 
-def _uniform_axes(values, centers):
-    """Interpolate linearly to evenly spaced samples between the same end points.
+def default_cut(data, physical, indexed, los):
+    """Select the only plane of a 2D run when no cut was requested."""
+    physical, indexed = list(physical), list(indexed)
+    single = [i for i, count in enumerate(data.shape) if count == 1]
+    if (
+        los is None
+        and len(single) == 1
+        and all(
+            value is None or isinstance(value, slice) for value in physical + indexed
+        )
+    ):
+        physical[single[0]], indexed[single[0]] = None, 0
+    return physical, indexed
 
-    Bifrost Proto does this for Z, its only stretched axis. PLUTO meshes can be
-    stretched along X and Y as well.
-    """
+
+def _uniform_plane(values, centers):
+    """Resample both displayed axes as ``get_var(..., uniform=True)`` does."""
     uniform = []
     for axis, old in enumerate(centers):
-        new = np.linspace(old[0], old[-1], old.size)
-        if old.size > 2 and not np.allclose(
-            old, new, rtol=0.0, atol=1e-3 * (new[1] - new[0])
-        ):
-            samples = Samples.build(new, None, old, old, "linear", 1.0, 1.0)
-            mapped = samples.apply(values[..., None], axis, 0, slice(None))[..., 0]
-            values = mapped.astype(values.dtype, copy=False)
+        samples, new = Samples(np.arange(old.size), False).uniform(old)
+        mapped = samples.apply(values[..., None], axis, 0, slice(None))[..., 0]
+        values = mapped.astype(values.dtype, copy=False)
         uniform.append(new)
     return values, tuple(uniform)
 
@@ -124,7 +130,7 @@ def read_plane(
     _preloaded=None,
 ):
     snapshot = data._snapshot(snap)
-    name = canonical(var, snapshot.blocks)
+    name = data._canonical(var, snapshot)
     spec = data._spec(name, snapshot)
     if units is not None:
         units = units.lower()
@@ -187,7 +193,7 @@ def read_plane(
         raise ValueError(f"Expected a 2-D plot of shape {shape}, got {values.shape}")
     mesh_edges = data.get_grid(units=coord_units)
     centers = tuple(samples[i][part] for i, part in zip(transverse, region))
-    values, centers = _uniform_axes(values, centers)
+    values, centers = _uniform_plane(values, centers)
     extent = []
     normal = location_axis(location)
     for i, part, positions in zip(transverse, region, centers):
@@ -217,7 +223,9 @@ def read_plane(
 def set_titles(ax, data, plane, coord_units):
     direction = AXES[plane.axis].upper()
     position = (
-        f"LOS={direction}"
+        ""
+        if plane.axis >= data.mesh.dimensions  # The plane of a 2D run.
+        else f"LOS={direction}"
         if plane.coordinate is None
         else f"{direction}={plane.coordinate:.2f} {unit_label('length', coord_units)}"
     )
@@ -277,6 +285,7 @@ def plot(
 ):
     """Draw a cut or streamed projection with the Bifrost Proto display presets.
 
+    A cut needs one scalar selector, except in 2D runs, which have a single plane.
     Stretched axes are interpolated to uniform spacing and shown with ``imshow``.
     LOS integrals use the native cells and are interpolated afterwards.
 
@@ -295,6 +304,7 @@ def plot(
         raise ValueError("Contours require a cut")
     if cbar and cbar_position not in ("top", "bottom", "left", "right"):
         raise ValueError("cbar_position must be top, bottom, left or right")
+    (x, y, z), (ix, iy, iz) = default_cut(data, (x, y, z), (ix, iy, iz), los)
     read_options = {
         "los": los,
         "x": x,
@@ -321,7 +331,13 @@ def plot(
         snapshot = data._snapshot(snap)
         axis, physical, indexed = _selectors(x, y, z, ix, iy, iz, los)
         mode = plane_label(
-            axis, los, bounds, physical, indexed, megametres(data, coord_units)
+            axis,
+            los,
+            bounds,
+            physical,
+            indexed,
+            megametres(data, coord_units),
+            axis < data.mesh.dimensions,
         )
         path = _png_path(data, var, snapshot, png, mode)
         if path.exists() and not overwrite:

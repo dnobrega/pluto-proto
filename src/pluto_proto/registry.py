@@ -1,5 +1,6 @@
 """Quantities under their Bifrost Proto names, with PLUTO-specific aliases."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from .mhd import MHD_RECIPES
@@ -18,6 +19,8 @@ class Quantity:
     location: str = "center"
     raw: tuple[str, ...] = ()
     stored_only: bool = False
+    getter: Callable | None = None  # Recipe registered by the user, if any.
+    units: str = "code"  # Unit system of that recipe.
 
 
 QUANTITIES = {

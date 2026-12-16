@@ -309,6 +309,48 @@ def test_file_names(runs):
     assert actual == expected and len(actual) >= 8
 
 
+def test_uniform_z(runs):
+    for options in (
+        {},
+        {"y": 4.1},
+        {"x": 3.0, "y": 2.0, "z": slice(1, 6)},
+        {"iz": slice(2, 25, 3)},
+    ):
+        expected, actual = (
+            data.get_var("tg", 1, uniform_z=True, **options) for data in runs
+        )
+        np.testing.assert_allclose(actual, expected, rtol=2e-5)
+    region = {"z": slice(1, 6), "uniform_z": True}
+    for method in ("get_z", "get_zf", "get_dz1d", "get_dz"):
+        expected, actual = (getattr(data, method)(**region) for data in runs)
+        np.testing.assert_allclose(actual, expected, rtol=1e-5)
+    for expected, actual in zip(*(data.get_grid(**region) for data in runs)):
+        np.testing.assert_allclose(actual, expected, atol=2e-6)
+
+
+def test_registered_stored_field(runs):
+    """The same call registers a stored field in both packages."""
+    results = []
+    for data in runs:
+        data.register_variable(
+            "heating",
+            storage_name="qjoule",
+            location="center",
+            unit_type="energy_rate_density",
+            description="Heating.",
+            aliases=("qh",),
+        )
+        info = data.info("qh", 1)
+        keys = ("name", "aliases", "description", "location", "unit_type", "units")
+        results.append([info[key] for key in (*keys, "available")])
+        fig, *_ = data.plot("heating", 1, z=2.0)
+        results[-1].append(fig.axes[1].get_xlabel())
+        plt.close(fig)
+    assert results[0] == results[1]
+    expected, actual = (data.get_var("heating", 1) for data in runs)
+    np.testing.assert_allclose(actual, expected, rtol=1e-6)
+
+
 def test_physical_selection(runs):
     for limits in ((3, 7), (None, 5), (11, None), (9, 4)):
         shapes = []

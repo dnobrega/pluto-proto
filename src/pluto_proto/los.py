@@ -9,7 +9,6 @@ import numpy as np
 
 from .diagnostics import Evaluation
 from .mesh import AXES, location_axis
-from .registry import canonical
 from .selection import box_shape, tiles
 from .units import integration_factor
 
@@ -213,7 +212,7 @@ def integrate_los(
     active = np.flatnonzero(widths > 0.0)
     ordinary, instruments = [], []
     for i, requested in enumerate(variables):
-        name = canonical(requested, snapshot.blocks)
+        name = data._canonical(requested, snapshot)
         spec = data._spec(name, snapshot)
         normal = location_axis(spec.location)
         if normal is not None and not centered:
@@ -338,7 +337,7 @@ def _parallel_integrator(engine, ncells):
     except ImportError:
         if engine == "numba":
             raise ImportError(
-                "Install pluto-proto[fast] to use engine='numba'"
+                "engine='numba' requires a working Numba installation"
             ) from None
         return None
     return integrate
