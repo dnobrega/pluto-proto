@@ -43,8 +43,8 @@ pip install -e ".[test]"
 ```python
 from pluto_proto import PlutoData
 
-dd = PlutoData()     # Run directory or its output directory fdir="/path/to/simulation"
-snap = dd.snaps[0]   # First available snapshot
+dd = PlutoData()  # Run directory or its output directory fdir="/path/to/simulation"
+snap = dd.snaps[0]  # First available snapshot
 
 # Coordinates in Mm
 xx = dd.get_x()
@@ -52,9 +52,11 @@ yy = dd.get_y()
 zz = dd.get_z()
 
 # Read physical quantities
-tg = dd.get_var("tg", snap)                  # Full 3D cube (nx, ny, nz) [float32]
+tg = dd.get_var("tg", snap)  # Full 3D cube (nx, ny, nz) [float32]
 tg = dd.get_var("tg", snap, dtype="native")  # Full 3D cube (nx, ny, nz) [float64]
-bz = dd.get_var("b_z", snap, x=slice(2, 12), y=slice(0, 10), z=2, method="linear")  # 2D subdomain
+bz = dd.get_var(
+    "b_z", snap, x=slice(2, 12), y=slice(0, 10), z=2, method="linear"
+)  # 2D subdomain
 ```
 
 `dd.snaps` lists IDs with complete output by file size. `dd.announced_snaps` lists IDs advertised by the descriptor. An actively written, preallocated file can reach its final length before its contents are ready. Analyze finalized output directories or snapshots that the run has published atomically. The reader accepts `.dbl` and `.flt`, both byte orders and both PLUTO binary layouts. When both descriptors exist, `.dbl` is preferred. Pass `format="flt"` to choose single-precision output.
