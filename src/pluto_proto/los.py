@@ -186,6 +186,7 @@ def integrate_los(
         raise ValueError(f"LOS along inactive {los.upper()} dimension is undefined")
     if engine not in ("auto", "numpy", "numba"):
         raise ValueError("engine must be 'auto', 'numpy' or 'numba'")
+    units = units.lower()
     out_dtype = np.dtype(dtype)
     if out_dtype not in (np.dtype("f4"), np.dtype("f8")):
         raise ValueError("dtype must be float32 or float64")

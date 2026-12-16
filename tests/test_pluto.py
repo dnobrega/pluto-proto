@@ -3,6 +3,7 @@ import shutil
 import stat
 from dataclasses import replace
 from itertools import pairwise
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -353,7 +354,12 @@ def test_response_height_mask(tmp_path, engine):
     config = replace(
         CONFIG, units=replace(CONFIG.units, length=2e8), response_dir=tables
     )
-    unmasked = PlutoData(tmp_path, config=config)
+    unmasked = PlutoData(tmp_path, config=replace(config, response_height_min=None))
+    surface = PlutoData(tmp_path, config=config)  # Cells below z = 0 by default.
+    local = surface.get_var("aia193", 7, units="cgs", dtype="f8")
+    expected = unmasked.get_var("aia193", 7, units="cgs", dtype="f8")
+    expected[:, :, surface.get_z() < 0.0] = 0.0
+    np.testing.assert_array_equal(local, expected)
     dd = PlutoData(
         tmp_path, config=replace(config, response_height_min=1.5), memory_mib=0.006
     )
@@ -409,7 +415,7 @@ def test_plot_interpolates_stretched_axes_for_imshow(tmp_path):
             image.get_extent(),
             (x[0] - half_x, x[-1] + half_x, y[0] - half_y, y[-1] + half_y),
         )
-        assert (tmp_path / "plots" / "r_0007_iz-0.png").is_file()
+        assert (tmp_path / "plots" / "rho_0007_XY_iz=0.png").is_file()
     finally:
         plt.close(fig)
 
@@ -453,6 +459,18 @@ def test_ambiguous_unit_macros_are_not_guessed(tmp_path, source):
     assert RunConfig.load(tmp_path, None).units.length is None
 
 
+def test_synthesis_mask_defaults_and_opt_out(tmp_path):
+    default = RunConfig.load(tmp_path, None)
+    assert default.response_temperature_min == 1e4
+    assert default.response_height_min == 0.0
+    (tmp_path / "pluto-proto.toml").write_text(
+        "response_temperature_min = false\nresponse_height_min = false\n"
+    )
+    disabled = RunConfig.load(tmp_path, None)
+    assert disabled.response_temperature_min is None
+    assert disabled.response_height_min is None
+
+
 @pytest.mark.parametrize("length", [7e7, 2.5e8, 6.96e10])
 def test_physical_slices_survive_the_unit_round_trip(tmp_path, length):
     edges = np.linspace(0.0, 6.4, 65), np.array([0.0, 1.0]), np.array([0.0, 1.0])
@@ -464,12 +482,21 @@ def test_physical_slices_survive_the_unit_round_trip(tmp_path, length):
     x = dd.get_x()
     for i in range(60):
         rho = dd.get_var("rho", 7, x=slice(x[i], x[i + 3]), iy=0, iz=0, units="code")
-        np.testing.assert_array_equal(rho, [i, i + 1, i + 2])
+        np.testing.assert_array_equal(rho, [i, i + 1, i + 2, i + 3])
         after = np.nextafter(x[i], np.inf)
         partial = dd.get_var(
             "rho", 7, x=slice(after, x[i + 3]), iy=0, iz=0, units="code"
         )
-        np.testing.assert_array_equal(partial, [i + 1, i + 2])
+        np.testing.assert_array_equal(partial, [i + 1, i + 2, i + 3])
+    for section in (slice(3.01, 3.02), slice(99.0, 100.0)):
+        with pytest.raises(ValueError, match="selects no grid points"):
+            dd.get_x(x=section, coord_units="code")
+    reversed_limits = dd.get_x(x=slice(5.0, 3.0), coord_units="code")
+    np.testing.assert_array_equal(
+        reversed_limits, dd.get_x(x=slice(3.0, 5.0), coord_units="code")
+    )
+    with pytest.raises(ValueError, match="outside the grid edges"):
+        dd.get_x(x=99.0, coord_units="code")
 
 
 def test_strided_cuts_match_the_full_cube(tmp_path):
@@ -601,8 +628,8 @@ def test_png_names_and_permissions(tmp_path):
         plt.close("all")
     files = sorted((tmp_path / "plots").iterdir())
     assert [file.name for file in files] == [
-        "r_0007_los-z.png",
-        "r_0007_los-z_0to1.png",
+        "rho_0007_XY_los=z.png",
+        "rho_0007_XY_los=z_z=0.00-1.00.png",
     ]
     reference = tmp_path / "reference"
     reference.touch()
@@ -611,20 +638,65 @@ def test_png_names_and_permissions(tmp_path):
 
 
 def test_png_target_appears_only_after_save_completes(tmp_path):
-    from pluto_proto.plotting import _save_png
+    from pluto_proto.plot_naming import publish
 
     destination = tmp_path / "map.png"
 
-    class Figure:
-        def savefig(self, scratch, **kwargs):
-            assert not destination.exists()
-            scratch.write_bytes(b"complete plot")
-            destination.write_bytes(b"concurrent plot")
-
-    with pytest.raises(FileExistsError):
-        _save_png(Figure(), destination, overwrite=False)
+    with (
+        pytest.raises(FileExistsError) as caught,
+        publish(destination, overwrite=False) as scratch,
+    ):
+        assert not destination.exists()
+        scratch.write_bytes(b"complete plot")
+        destination.write_bytes(b"concurrent plot")
+    # Neither file is lost, and the error says where the new one is.
     assert destination.read_bytes() == b"concurrent plot"
-    assert list(tmp_path.iterdir()) == [destination]
+    assert scratch.read_bytes() == b"complete plot"
+    assert str(scratch) in caught.value.__notes__[0]
+
+
+def test_files_are_published_without_hard_links(tmp_path, monkeypatch):
+    from pluto_proto.plot_naming import publish
+
+    def unsupported(self, target):
+        raise OSError(95, "Operation not supported")
+
+    monkeypatch.setattr(Path, "hardlink_to", unsupported)
+    destination = tmp_path / "plots" / "map.png"
+    with publish(destination, overwrite=False) as scratch:
+        scratch.write_bytes(b"first")
+    assert destination.read_bytes() == b"first"
+    with pytest.raises(FileExistsError), publish(destination, overwrite=False):
+        pass
+    with publish(destination, overwrite=True) as scratch:
+        scratch.write_bytes(b"second")
+    assert destination.read_bytes() == b"second"
+    with pytest.raises(RuntimeError), publish(tmp_path / "x.png", overwrite=False) as s:
+        s.write_bytes(b"partial")
+        raise RuntimeError
+    assert [p for p in tmp_path.rglob("*") if p.is_file()] == [destination]
+
+
+def test_png_destination_is_checked_before_reading(tmp_path, monkeypatch):
+    pytest.importorskip("matplotlib").use("Agg")
+    from matplotlib import pyplot as plt
+
+    write_grid(tmp_path, EDGES, 3)
+    write_snapshot(tmp_path, rectangular_fields()[0])
+    dd = PlutoData(fdir=tmp_path, config=CONFIG)
+    assert dd.fdir == dd.folder
+    dd.plot("tg", 7, iz=0, png="map.png")
+    plt.close("all")
+    assert (tmp_path / "plots" / "map.png").is_file()
+    monkeypatch.setattr(dd, "get_var", None)
+    for png, error in (
+        ("map.png", FileExistsError),
+        ("map.pdf", ValueError),
+        (1, TypeError),
+    ):
+        with pytest.raises(error):
+            dd.plot("tg", 7, iz=0, png=png)
+    assert not plt.get_fignums()
 
 
 def test_bifrost_names_and_other_instruments(tmp_path):
@@ -641,7 +713,11 @@ def test_bifrost_names_and_other_instruments(tmp_path):
         ("modcurlu", "vorticity"),
         ("curlu_x", "vort_x"),
         ("lf_y", "jxb_y"),
+        ("abslf_y", "absjxb_y"),
+        ("absdivb", "absdivb_ct"),
     ):
+        assert dd.get_var_name(pluto) == bifrost
+        assert dd.variables(pluto) == [bifrost]
         np.testing.assert_array_equal(dd.get_var(bifrost, 7), dd.get_var(pluto, 7))
     assert {"aia94", "aia193", "eui174", "xrt_bethin"} <= set(dd.variables())
     maps = dd.integrate_los(["aia193", "eui174", "xrt_bethin"], 7)
@@ -655,7 +731,7 @@ def test_compatibility_names_do_not_hide_native_fields(tmp_path):
     fields.update(e=fields["tr1"], xrt_bethin=fields["tr1"] + 2)
     write_snapshot(tmp_path, fields)
     dd = PlutoData(tmp_path, config=replace(CONFIG, response_dir=tmp_path / "absent"))
-    assert {"e", "eint", "xrt_bethin"} <= set(dd.variables())
+    assert {"e", "xrt_bethin"} <= set(dd.variables())
     np.testing.assert_allclose(dd.get_var("e", 7, units="code"), fields["e"])
     native = dd.get_var("xrt_bethin", 7, dtype="native", units="code")
     np.testing.assert_array_equal(native, fields["xrt_bethin"])

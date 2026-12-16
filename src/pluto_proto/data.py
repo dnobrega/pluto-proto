@@ -11,7 +11,14 @@ from .diagnostics import Evaluation
 from .io.binary import BinaryIndex
 from .mesh import AXES, CartesianMesh, location_axis
 from .operators import derivative_stencil
-from .registry import INSTRUMENTS, QUANTITIES, Quantity, aliases, canonical
+from .registry import (
+    INSTRUMENTS,
+    QUANTITIES,
+    Quantity,
+    UnknownVariableError,
+    aliases,
+    canonical,
+)
 from .selection import Samples, Selection, copy_scaled
 from .units import RunConfig, unit_label, unit_type
 
@@ -19,10 +26,20 @@ _RESPONSE = re.compile(r"aia\d{2,3}|eui\d{3}|xrt_[a-z]+")
 
 
 class PlutoData:
-    """Read and analyze a static Cartesian PLUTO run."""
+    """Read and analyze a static Cartesian PLUTO run.
 
-    def __init__(self, folder=".", *, format=None, config=None, memory_mib=256):
-        root = Path(folder).expanduser().resolve()
+    ``folder`` is the run directory or its output directory. ``fdir`` is the
+    equivalent Bifrost Proto name.
+    """
+
+    def __init__(
+        self, folder=None, *, fdir=None, format=None, config=None, memory_mib=256
+    ):
+        if folder is not None and fdir is not None:
+            raise ValueError("Specify either folder or fdir")
+        root = (
+            Path(folder if folder is not None else fdir or ".").expanduser().resolve()
+        )
         if format not in (None, "dbl", "flt"):
             raise ValueError("format must be 'dbl' or 'flt'")
         formats = (format,) if format else ("dbl", "flt")
@@ -48,6 +65,11 @@ class PlutoData:
         self._binary = BinaryIndex(self.folder, self.format, self.mesh)
         self._memory = int(memory_mib * 2**20)
         self._responses = {}
+
+    @property
+    def fdir(self):
+        """Output directory, under its Bifrost Proto name."""
+        return self.folder
 
     @property
     def shape(self):
@@ -223,10 +245,15 @@ class PlutoData:
             )
         if self._is_response(name):
             return Quantity(f"Local {name.upper()} emissivity", "emissivity")
-        raise KeyError(f"Unknown variable {name!r} for snapshot {snapshot.number}")
+        raise UnknownVariableError(
+            f"Unknown variable {name!r} for snapshot {snapshot.number}"
+        )
 
     def variables(self, query=None, *, snap=None, include_aliases=False):
-        """List registered recipes and output fields, optionally matching a search string."""
+        """List registered recipes and output fields, optionally matching a search string.
+
+        A query equal to a name or alias returns only that variable.
+        """
         snapshot = self._snapshot(snap)
         names = (
             set(QUANTITIES)
@@ -244,6 +271,11 @@ class PlutoData:
         if query is None:
             return sorted(names)
         query = query.strip().lower()
+        if not query:
+            return sorted(names)
+        target = canonical(query, snapshot.blocks)
+        if target in names:
+            return [target]
         names_by_target = {}
         for alias in aliases():
             target = canonical(alias, snapshot.blocks)
@@ -277,6 +309,7 @@ class PlutoData:
     ):
         """Return a plain or LaTeX unit label for a field or its LOS integral."""
         snapshot = self._snapshot(snap)
+        units = units.lower()
         spec = self._spec(canonical(var, snapshot.blocks), snapshot)
         if spec.unit is None:
             storage = self.config.storage_units.get(snapshot.format, "code")
@@ -286,19 +319,34 @@ class PlutoData:
                 )
         return unit_label(spec.unit, units, latex=latex, integrated=integrated)
 
+    def _available(self, name, spec, snapshot):
+        """Evaluate one cell, so missing fields and run metadata are detected."""
+        ctx = Evaluation(self, snapshot)
+        box = tuple(slice(n - 1, n) for n in self.mesh.location_shape(spec.location))
+        try:
+            if name in QUANTITIES:
+                ctx.value(name, box)
+            elif ctx.raw(spec.raw) is None:
+                self._local_response(name, ctx, box)
+        except (KeyError, ValueError, FileNotFoundError):
+            return False
+        return True
+
     def info(self, var, snap=None, *, units=None, latex=False):
+        """Describe a variable and whether the snapshot and metadata provide it.
+
+        ``source`` is the native field name, ``computed`` for a recipe,
+        ``missing_response_table`` or ``unavailable``.
+        """
         snapshot = self._snapshot(snap)
         name = canonical(var, snapshot.blocks)
         spec = self._spec(name, snapshot)
         raw = next(
             (snapshot.blocks[key] for key in spec.raw if key in snapshot.blocks), None
         )
+        available = self._available(name, spec, snapshot)
         source = (
-            raw.name
-            if raw is not None
-            else "requires stored field"
-            if spec.stored_only
-            else "derived"
+            raw.name if raw is not None else "computed" if available else "unavailable"
         )
         if units is None:
             units = (
@@ -306,10 +354,17 @@ class PlutoData:
                 if spec.unit is None
                 else "solar"
             )
-        if raw is None and name in ("b_x", "b_y", "b_z"):
+        if raw is None and available and name in ("b_x", "b_y", "b_z"):
             face = snapshot.blocks.get(f"bx{AXES.index(name[-1]) + 1}s")
             if face is not None:
                 source = f"centered from {face.name}"
+        response = {}
+        if raw is None and self._is_response(name):
+            try:
+                response["response_metadata"] = self.response_info(name)
+            except FileNotFoundError:
+                source = "missing_response_table"
+            response["response_table_available"] = bool(response)
         return {
             "name": name,
             "aliases": sorted(
@@ -320,6 +375,8 @@ class PlutoData:
             "description": spec.description,
             "location": spec.location,
             "unit_type": unit_type(spec.unit),
+            "snapshot": snapshot.number,
+            "available": available,
             "shape": self.mesh.location_shape(spec.location),
             "source": source,
             "units": self.get_units(
@@ -330,6 +387,7 @@ class PlutoData:
             if raw is None and not spec.stored_only
             else None,
             "default_dtype": "float32",
+            **response,
         }
 
     @cached_property
@@ -384,8 +442,12 @@ class PlutoData:
         center=None,
         out=None,
     ):
-        """Read a field, cut or ROI in (x, y, z) order. Scalars remove their axes."""
+        """Read a field, cut or ROI in (x, y, z) order. Scalars remove their axes.
+
+        Physical slices include both limits, as in Bifrost Proto.
+        """
         snapshot = self._snapshot(snap)
+        units = units.lower()
         if center is not None:
             if centered is not None and centered != center:
                 raise ValueError("center and centered must agree")
@@ -457,7 +519,11 @@ class PlutoData:
     @cached_property
     def _response_z_start(self):
         minimum = self.config.response_height_min
-        return 0 if minimum is None else int(np.searchsorted(self.get_z(), minimum))
+        if minimum is None or self.mesh.dimensions < 3:
+            return 0
+        # The sign of z needs no length scale, so the default works without one.
+        z = self.get_z() if minimum else self.mesh.centers[2]
+        return int(np.searchsorted(z, minimum))
 
     def _local_response(self, field, ctx, box):
         from .los import emissivity

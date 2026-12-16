@@ -1,6 +1,5 @@
 """Encode time series or spatial scans without keeping previous frames."""
 
-import os
 import shutil
 import subprocess
 from contextlib import nullcontext, suppress
@@ -8,15 +7,24 @@ from itertools import pairwise
 from math import isfinite
 from operator import index
 from pathlib import Path
-from tempfile import TemporaryDirectory, TemporaryFile
+from tempfile import TemporaryFile
 
 import numpy as np
 
 from ._progress import movie_progress
 from .mesh import AXES
-from .plotting import _selectors, overlay, plane_suffix, read_plane, set_titles
+from .plot_naming import (
+    PLANES,
+    coordinate_label,
+    megametres,
+    plane_label,
+    publish,
+    region_suffix,
+)
+from .plotting import _selectors, overlay, read_plane, set_titles
 from .registry import canonical
 from .scan import prepare_scan
+from .selection import physical_range
 
 
 def _temporal_frames(data, snapshots):
@@ -58,14 +66,7 @@ def _scan_frames(data, var, snap, scan, every, options):
     if physical is not None:
         if physical.step not in (None, 1):
             raise ValueError("Use every= to set the stride of a physical scan")
-        start = (
-            0 if physical.start is None else np.searchsorted(positions, physical.start)
-        )
-        stop = (
-            positions.size
-            if physical.stop is None
-            else np.searchsorted(positions, physical.stop)
-        )
+        start, stop = physical_range(positions, physical)
         selected = range(start, stop)
     else:
         selected = range(positions.size)[indexed or slice(None)]
@@ -123,12 +124,7 @@ def _write_movie(
     canvas.draw()
     background = canvas.copy_from_bbox(fig.bbox)
     width, height = canvas.get_width_height()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with (
-        TemporaryDirectory(prefix=".pluto-movie-", dir=path.parent) as directory,
-        TemporaryFile() as errors,
-    ):
-        scratch = Path(directory) / path.name
+    with publish(path, overwrite) as scratch, TemporaryFile() as errors:
         command = [
             ffmpeg,
             "-nostdin",
@@ -197,10 +193,6 @@ def _write_movie(
                 raise RuntimeError(
                     f"FFmpeg failed to encode {path.name}: {message}"
                 ) from broken_pipe
-        if overwrite:
-            scratch.replace(path)
-        else:
-            os.link(scratch, path)
 
 
 def movie(
@@ -248,6 +240,7 @@ def movie(
         raise RuntimeError("FFmpeg with libx264 is required to create MP4 movies")
     selectors = {"x": x, "y": y, "z": z, "ix": ix, "iy": iy, "iz": iz}
     coord_units = options.get("coord_units", "solar")
+    scale = megametres(data, coord_units)
     read_options = {
         key: options[key]
         for key in ("method", "units", "coord_units", "centered", "engine")
@@ -260,9 +253,10 @@ def movie(
         initial = sequence[0]
         steps = np.diff(sequence)
         label = f"{sequence[0]:04d}_{sequence[-1]:04d}"
-        if steps.size and np.all(steps == steps[0]):
-            label += f"_{steps[0]:04d}"
-        mode = plane_suffix(axis, los, bounds, physical, indexed)
+        if np.all(steps == steps[:1]):
+            # A single frame has no cadence; Bifrost Proto writes 0001.
+            label += f"_{steps[0] if steps.size else 1:04d}"
+        mode = plane_label(axis, los, bounds, physical, indexed, scale)
 
         def select(frame):
             return frame, selectors
@@ -276,18 +270,20 @@ def movie(
         selectors.pop("i" + scan)
         axis = AXES.index(scan)
         label = f"{initial:04d}"
-        mode = f"scan-{scan}={scan_positions[sequence[0]]:.2f}-{scan_positions[sequence[-1]]:.2f}_every={every:04d}"
+        first, last = (
+            coordinate_label(scan_positions[i] * scale)
+            for i in (sequence[0], sequence[-1])
+        )
+        region = region_suffix(axis, (x, y, z), (ix, iy, iz), scale)
+        mode = f"{PLANES[axis]}_scan-{scan}={first}-{last}_every={every:04d}{region}"
 
         def select(frame):
             return initial, {**selectors, "i" + scan: frame}
 
-    plane_label = ("YZ", "XZ", "XY")[axis]
     snapshot = data._snapshot(initial)
     name = canonical(var, snapshot.blocks)
     data._spec(name, snapshot)
-    path = _destination(
-        data.folder, f"{name}_{label}_{plane_label}_{mode}.mp4", output, output_dir
-    )
+    path = _destination(data.folder, f"{var}_{label}_{mode}.mp4", output, output_dir)
     if path.exists() and not overwrite:
         raise FileExistsError(path)
     with (

@@ -68,6 +68,7 @@ def unit_type(kind):
 
 
 def _plain_unit(kind, system):
+    system = system.lower()
     if system == "code":
         return (
             "K"
@@ -109,7 +110,7 @@ def _unit_powers(plain):
 
 def integration_factor(kind, system):
     """Convert the Mm powers of a solar unit to cm, the LOS length in solar units."""
-    if system != "solar" or kind is None:
+    if system.lower() != "solar" or kind is None:
         return 1.0
     return 1e8 ** _unit_powers(_plain_unit(kind, system)).get("Mm", 0)
 
@@ -119,6 +120,7 @@ def unit_label(kind, system, *, latex=False, integrated=False):
 
     As in Bifrost Proto, solar integrals run over cm and keep the other solar units.
     """
+    system = system.lower()
     plain = system if kind is None else _plain_unit(kind, system)
     if integrated and kind == "emissivity":
         plain = "DN/s/pix"
@@ -137,7 +139,7 @@ def unit_label(kind, system, *, latex=False, integrated=False):
         for symbol, power in powers.items()
         if power
     ]
-    return " ".join(parts) or ("1" if latex else "")
+    return " ".join(parts)
 
 
 @dataclass(frozen=True)
@@ -161,6 +163,7 @@ class PlutoUnits:
         return value
 
     def convert(self, kind, source, target):
+        source, target = source.lower(), target.lower()
         for system in (source, target):
             if system != "code" and system not in _SYSTEMS:
                 raise ValueError(f"Unknown unit system {system!r}")
@@ -248,9 +251,10 @@ class RunConfig:
     periodic: tuple[bool, bool, bool] = (False, False, False)
     storage_units: dict[str, str] = field(default_factory=dict)
     response_dir: Path | None = None
-    response_temperature_min: float | None = None
+    # Bifrost Proto's synthesis mask. None disables either limit.
+    response_temperature_min: float | None = 1.0e4  # K
     gravity: float | None = None
-    response_height_min: float | None = None  # Mm relative to the run's Z origin.
+    response_height_min: float | None = 0.0  # Mm relative to the run's Z origin.
 
     def __post_init__(self):
         if len(self.periodic) != 3 or any(
@@ -342,6 +346,9 @@ class RunConfig:
             values["eos"] = definitions["EOS"].lower()
         if "periodic" not in values:
             values["periodic"] = _periodicity(locate("pluto.ini"))
+        for key in ("response_temperature_min", "response_height_min"):
+            if values.get(key) is False:  # TOML has no null value.
+                values[key] = None
         if "response_dir" in values:
             values["response_dir"] = (
                 path.parent / Path(values["response_dir"]).expanduser()

@@ -16,23 +16,25 @@ PLUTO Proto provides efficient access to native and derived variables, physical 
 
 ## License and citation
 
-Bifrost Proto is released under the **[BSD 3-Clause License](LICENSE)**.
+PLUTO Proto is released under the **[BSD 3-Clause License](LICENSE)**.
 
-If you use Bifrost Proto in scientific research, please cite the repository. Citation information is available in [`CITATION.cff`](CITATION.cff).
+If you use PLUTO Proto in scientific research, please cite the repository. Citation information is available in [`CITATION.cff`](CITATION.cff).
 
 ## Installation
 
 Install directly from GitHub:
 
 ```bash
-pip install git+https://github.com/dnobrega/bifrost-proto.git
+pip install git+https://github.com/dnobrega/pluto-proto.git
 ```
+
+This also installs NumPy, Numba, Matplotlib and tqdm. Movies need FFmpeg with `libx264`, which is installed separately.
 
 Or clone the repository for development:
 
 ```bash
-git clone https://github.com/dnobrega/bifrost-proto.git
-cd bifrost-proto
+git clone https://github.com/dnobrega/pluto-proto.git
+cd pluto-proto
 pip install -e ".[test]"
 ```
 
@@ -43,7 +45,9 @@ pip install -e ".[test]"
 ```python
 from pluto_proto import PlutoData
 
-dd = PlutoData()  # Run directory or its output directory fdir="/path/to/simulation"
+# Run directory or its output directory, here the current one.
+# Elsewhere: PlutoData(fdir="/path/to/simulation")
+dd = PlutoData()
 snap = dd.snaps[0]  # First available snapshot
 
 # Coordinates in Mm
@@ -53,7 +57,8 @@ zz = dd.get_z()
 
 # Read physical quantities
 tg = dd.get_var("tg", snap)  # Full 3D cube (nx, ny, nz) [float32]
-tg = dd.get_var("tg", snap, dtype="native")  # Full 3D cube (nx, ny, nz) [float64]
+tg = dd.get_var("tg", snap, dtype="float64")  # Full 3D cube (nx, ny, nz) [float64]
+rho = dd.get_var("rho", snap, units="code", dtype="native")  # Stored field, not copied
 bz = dd.get_var(
     "b_z", snap, x=slice(2, 12), y=slice(0, 10), z=2, method="linear"
 )  # 2D subdomain
@@ -83,7 +88,7 @@ dbl = "code"
 flt = "code"       # Set "cgs" if PLUTO wrote this stream in CGS.
 ```
 
-The constructor can infer literal unit macros and `EOS` from a local `definitions.h` and paired periodic boundaries from a local `pluto.ini`. Expressions such as `(CONST_mp*1.e9)` and macros defined with several values are ignored, so set those scales in the TOML file. When you open `output/` directly, these three files are also looked up in the run directory above it. It accepts a `RunConfig` object as an alternative to TOML. `units="code"` exposes normalized quantities. Index selections need no coordinate conversion. Physical selections use the independent `coord_units` argument, with `solar` (Mm) by default. `get_var` accepts `x/y/z` in physical coordinates and `ix/iy/iz` in zero-based indices. A scalar removes the selected axis. Physical slices are half-open and select native samples, optionally with a positive stride. For scalar or vector physical coordinates, `method="linear"` interpolates between adjacent samples and extends the nearest sample to the grid edge. With `units="code"`, `tg` remains in kelvin and `ne`/`nh` remain in cm⁻³.
+The constructor can infer literal unit macros and `EOS` from a local `definitions.h` and paired periodic boundaries from a local `pluto.ini`. Expressions such as `(CONST_mp*1.e9)` and macros defined with several values are ignored, so set those scales in the TOML file. When you open `output/` directly, these three files are also looked up in the run directory above it. It accepts a `RunConfig` object as an alternative to TOML. `units="code"` exposes normalized quantities. Index selections need no coordinate conversion. Physical selections use the independent `coord_units` argument, with `solar` (Mm) by default. `get_var` accepts `x/y/z` in physical coordinates and `ix/iy/iz` in zero-based indices. A scalar removes the selected axis. Physical slices include both limits, as in Bifrost Proto, and select native samples, optionally with a positive stride. A slice without samples raises an error. For scalar or vector physical coordinates, `method="linear"` interpolates between adjacent samples and extends the nearest sample to the grid edge. With `units="code"`, `tg` remains in kelvin and `ne`/`nh` remain in cm⁻³.
 
 ## Precision and topology
 
@@ -99,7 +104,7 @@ dz_cell = dd.get_dz1d(cell_width=True)
 
 - Materialized `get_var()` outputs default to `float32`. `dtype="float64"` requests a double-precision result. `dtype="native"` returns a read-only basic view of a stored field in its storage units. `out=` accepts a writable destination of the selected shape and dtype, including mapped `.npy` arrays.
 - `b_x`, `b_y`, `b_z` refer to centers. `b_x_face`, `b_y_face`, `b_z_face` retain the corresponding `N+1` face axis. `centered=True` averages the two bounding native faces when the requested field lives on faces. `get_xf()`, `get_yf()`, and `get_zf()` return actual cell edges.
-- `divb` is the finite-volume `divb_ct` of the native face field. `divb_center`, `divu`, `curlb_x/y/z` and `vorticity` use pointwise differences on the actual mesh. Near a nonperiodic physical boundary, the diagnostic uses a unilateral stencil. Internal cuts and tiles keep their true neighbours. CT subtracts the original face values in double precision before casting the result.
+- `divb` is the finite-volume divergence of the native CT face field. `divb_center`, `divu`, `curlb_x/y/z` and `modcurlu` use pointwise differences on the actual mesh. Near a nonperiodic physical boundary, the diagnostic uses a unilateral stencil. Internal cuts and tiles keep their true neighbours. CT subtracts the original face values in double precision before casting the result.
 - The static mesh keeps three spatial axes, using singleton axes for inactive dimensions. Spatial derivatives along inactive axes are zero. Curvilinear geometries and AMR need their own mesh operators.
 
 ## EUV and X-ray synthesis and plots
@@ -110,14 +115,14 @@ Local emissivity is `ne * nH * response` in DN cm⁻¹ s⁻¹ pix⁻¹. LOS inte
 
 Plots and movies use Bifrost Proto's unit typography, with ordinary spaces between upright symbols and MathText superscripts. In `units="solar"`, speeds use km s⁻¹, accelerations use km s⁻², and lengths use Mm. LOS integrals in `units="solar"`, the default, run over cm as in Bifrost Proto, so `b_z` gives G cm and `u_z` gives km s⁻¹ cm. For custom figures and tables, use `dd.get_units("uz", latex=True)` or `dd.info("uz", latex=True)["units"]`. For a LOS-integrated label, use `dd.get_units("aia193", latex=True, integrated=True)`. The default `get_units()` output is plain text.
 
-To reproduce Bifrost Proto's coronal synthesis mask, add these top-level keys to `pluto-proto.toml`, before any TOML sections.
+The synthesis uses Bifrost Proto's mask by default: cells below the surface (`z < 0`) or cooler than 10⁴ K contribute zero. If the surface is elsewhere in your run, change the limits with these top-level keys in `pluto-proto.toml`, before any TOML sections. Set either key to `false` to disable it.
 
 ```toml
 response_height_min = 0.0          # Mm in the simulation's Z coordinate
 response_temperature_min = 1.0e4  # K
 ```
 
-Both masks are optional. Cells whose centers are below the height cutoff or whose temperatures are below the temperature cutoff contribute zero. This applies to local emissivity before sampling and to LOS projections in X, Y, and Z. LOS bounds can independently clip the integration path.
+The height limit applies to cell centers and is ignored in runs without an active Z dimension. The mask applies to local emissivity before sampling and to LOS projections in X, Y, and Z. LOS bounds can independently clip the integration path.
 
 ```python
 maps = dd.integrate_los(["aia94", "aia171", "aia193"], snap, los="x")
@@ -125,7 +130,7 @@ hot = dd.integrate_los("aia193", snap, los="z", bounds=(3, 80))
 fig, ax, image = dd.plot("aia193", snap, los="z", cmap="inferno")
 ```
 
-LOS integration uses native cell widths and `float64` accumulation. Physical clipping uses the intersection length with each cell. Instrument maps are returned in DN/s/pix. With Numba installed, the `auto` engine uses a parallel kernel for larger instrument calculations. `engine="numpy"` selects the independent array implementation. Set `NUMBA_NUM_THREADS` according to the allocated cores. See [PLAN_PLUTO_PROTO.md](PLAN_PLUTO_PROTO.md) for design and validation milestones.
+LOS integration uses native cell widths and `float64` accumulation. Physical clipping uses the intersection length with each cell. Instrument maps are returned in DN/s/pix. The `auto` engine uses a parallel kernel for larger instrument calculations. `engine="numpy"` selects the independent array implementation. Set `NUMBA_NUM_THREADS` according to the allocated cores. See [PLAN_PLUTO_PROTO.md](PLAN_PLUTO_PROTO.md) for design and validation milestones.
 
 ## Bifrost-style figures and movies
 
@@ -144,13 +149,13 @@ dd.movie("aia171", dd.snaps, los="x", z=slice(0, 60), fps=12)
 dd.movie("b_z", snap, scan="z", z=slice(0, 20), every=4)
 ```
 
-Figures use `imshow`, as in Bifrost Proto. Stretched axes are interpolated linearly onto the same number of evenly spaced samples, for both the image and its contours. LOS integrals are computed on the native cells and interpolated afterwards. Where cells are much smaller than the average spacing, the image has less detail than the mesh. Use `get_var()` with `get_xf()`, `get_yf()` and `get_zf()` to draw native cells. A physical slice along the LOS clips the integration path, while slices on the other axes select the displayed region. LOS projections always use bounded tiles. Movies require FFmpeg with `libx264` and are saved under `movies/` in the output directory by default. A movie fixes the normalization after the first frame, reuses the same figure and streams frames directly to FFmpeg. Use `output=` for a custom path and `overwrite=True` to replace an existing MP4.
+Figures use `imshow`, as in Bifrost Proto. Stretched axes are interpolated linearly onto the same number of evenly spaced samples, for both the image and its contours. LOS integrals are computed on the native cells and interpolated afterwards. Where cells are much smaller than the average spacing, the image has less detail than the mesh. Use `get_var()` with `get_xf()`, `get_yf()` and `get_zf()` to draw native cells. A physical slice along the LOS clips the integration path, while slices on the other axes select the displayed region. LOS projections always use bounded tiles. Movies require FFmpeg with `libx264` and are saved under `movies/` in the output directory by default. A movie fixes the normalization after the first frame, reuses the same figure and streams frames directly to FFmpeg. Use `output=` for a custom path and `overwrite=True` to replace an existing MP4. `plot(..., png=True)` saves a PNG under `plots/`. Default file names follow Bifrost Proto and include the plane, its position and any selected region, as in `tg_0007_XY_z=2.00_x=1.00-5.00.png`.
 
-Spatial scans along X and Y read and evaluate the selected volume in native Z slabs, then reuse the results when encoding. Small scans fit in memory. Larger scans use a temporary `float32` file in the system temporary directory (or `TMPDIR`), sized at four bytes per selected cell, and clean it up when encoding finishes. The `plot` extra includes `tqdm` for a single progress bar in notebooks and terminals. The bar switches from counting prepared slabs to counting encoded frames when applicable. Pass `progress=False` to silence it. `movie()` returns the path to the completed MP4.
+Spatial scans along X and Y read and evaluate the selected volume in native Z slabs, then reuse the results when encoding. Small scans fit in memory. Larger scans use a temporary `float32` file in the system temporary directory (or `TMPDIR`), sized at four bytes per selected cell, and clean it up when encoding finishes. A single `tqdm` bar shows the progress in notebooks and terminals. It switches from counting prepared slabs to counting encoded frames when applicable. Pass `progress=False` to silence it. `movie()` returns the path to the completed MP4.
 
 ## Bifrost quantity compatibility
 
-The catalogue recognizes the 248 canonical names and 49 historical aliases in Bifrost Proto 0.1.47. `variables("velocity divergence")` searches names, aliases, descriptions and unit categories. Pass `include_aliases=True` to include aliases in the returned list. `info("absdivu")` reports the description, aliases, mesh location, unit category (`inverse_time`), plain units (`s^-1`) and whether a native field is used. Use `latex=True` for MathText superscripts.
+The catalogue recognizes the 248 canonical names and 49 historical aliases in Bifrost Proto 0.1.47. Its names are the canonical ones. `eint`, `divb_ct`, `jxb_x/y/z`, `vort_x/y/z` and `vorticity` are aliases of `e`, `divb`, `lf_x/y/z`, `curlu_x/y/z` and `modcurlu`. `variables("velocity divergence")` searches names, aliases, descriptions and unit categories, and a query equal to a name or alias returns only that variable. Pass `include_aliases=True` to include aliases in the returned list. `info("absdivu")` reports the description, aliases, mesh location, unit category (`inverse_time`), plain units (`s^-1`) and whether a native field is used. Use `latex=True` for MathText superscripts.
 
 | Family | PLUTO source |
 | --- | --- |
@@ -180,7 +185,7 @@ The AIA check compared 17 rays per channel and axis with SciPy's bilinear interp
 | Workload at `640³` | Output | Peak traced allocation above retained output |
 | --- | ---: | ---: |
 | `get_var("tg", 7)` | 1,000 MiB | 14.9 MiB |
-| `get_var("divb_ct", 7)` | 1,000 MiB | 18.9 MiB |
+| `get_var("divb", 7)` | 1,000 MiB | 18.9 MiB |
 | Six-channel AIA LOS-Z | 18.75 MiB | 56.6 MiB |
 
 The six-channel AIA memory measurement used the full ISWAT cube. The table uses Python/NumPy allocation tracing after warming the AIA kernel. Mapped file pages, JIT compilation and native allocations outside the tracer are accounted for separately.

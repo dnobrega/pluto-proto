@@ -35,7 +35,7 @@ def _ratio(ctx, box, numerator, denominator, absolute=False):
 
 
 def _timescale(ctx, box, source):
-    return _ratio(ctx, box, "eint", source, absolute=True)
+    return _ratio(ctx, box, "e", source, absolute=True)
 
 
 def _dot(ctx, box, left, right):
@@ -215,7 +215,7 @@ MHD_RECIPES = {
     "ee": (
         "specific_energy",
         "Specific internal energy per unit mass, e/r.",
-        partial(_ratio, numerator="eint", denominator="r"),
+        partial(_ratio, numerator="e", denominator="r"),
     ),
     "theta_jb": ("angle", "Acute angle between current and magnetic field", _theta),
     "uparb": (
@@ -231,7 +231,7 @@ MHD_RECIPES = {
     "ldivb": (
         "length",
         "Characteristic magnetic divergence length, |B|/|div(B)|.",
-        partial(_ratio, numerator="modb", denominator="divb_ct", absolute=True),
+        partial(_ratio, numerator="modb", denominator="divb", absolute=True),
     ),
     "lcurlb": (
         "length",
@@ -246,7 +246,7 @@ MHD_RECIPES = {
     "lcurlu": (
         "length",
         "Characteristic velocity curl length, |u|/|curl(u)|.",
-        partial(_ratio, numerator="modu", denominator="vorticity"),
+        partial(_ratio, numerator="modu", denominator="modcurlu"),
     ),
     "pb": ("pressure", "Magnetic pressure", _magnetic_pressure),
     "pt": ("pressure", "Gas plus magnetic pressure", _total_pressure),
@@ -276,7 +276,7 @@ MHD_RECIPES = {
     "qlf": (
         "energy_rate_density",
         "Work by the Lorentz force",
-        partial(_dot, left="u", right="jxb"),
+        partial(_dot, left="u", right="lf"),
     ),
     "sp_ideal_emerg_z": (
         "energy_flux",
@@ -346,7 +346,7 @@ for _vector, _unit, _label, _horizontal, _total in (
         "gradpgor_h",
         "modgradpgor",
     ),
-    ("jxb", "force_density", "Lorentz force density", "lf_h", "modlf"),
+    ("lf", "force_density", "Lorentz force density", "lf_h", "modlf"),
     ("lfor", "acceleration", "Lorentz-force acceleration", "lfor_h", "modlfor"),
 ):
     for _name, _dimensions, _prefix in (
@@ -416,7 +416,7 @@ for _axis, _direction in enumerate(AXES):
             f"lfor_{_direction}": (
                 "acceleration",
                 f"Lorentz acceleration along {_direction}",
-                partial(_ratio, numerator=f"jxb_{_direction}", denominator="r"),
+                partial(_ratio, numerator=f"lf_{_direction}", denominator="r"),
             ),
         }
     )

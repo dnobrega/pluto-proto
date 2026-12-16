@@ -15,12 +15,7 @@ from __future__ import annotations
 from .registry import ABSOLUTE_SOURCES
 
 _PLUTO_NAMES = {
-    "eint": "e",
-    "divb_ct": "divb",
     "divb_center": "divb",
-    "vorticity": "modcurlu",
-    **{f"vort_{axis}": f"curlu_{axis}" for axis in "xyz"},
-    **{f"jxb_{axis}": f"lf_{axis}" for axis in "xyz"},
     **{f"b_{axis}_face": f"b_{axis}" for axis in "xyz"},
 }
 

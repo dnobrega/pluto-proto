@@ -94,7 +94,7 @@ def main():
                 ),
                 flush=True,
             )
-    for name in ("tg", "divb_ct"):
+    for name in ("tg", "divb"):
         n = data.shape[2]
         roi = {"iz": slice(n // 2, min(n // 2 + 8, n))}
         print(

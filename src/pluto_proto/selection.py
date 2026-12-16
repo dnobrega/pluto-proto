@@ -46,6 +46,22 @@ def _indices(selector, count):
     return values, np.asarray(selector).ndim == 0
 
 
+def physical_range(positions, section):
+    """Return the index range of the samples in a closed interval, as in Bifrost."""
+    low = positions[0] if section.start is None else section.start
+    high = positions[-1] if section.stop is None else section.stop
+    if high < low:
+        low, high = high, low
+    start = int(np.searchsorted(positions, low, side="left"))
+    stop = int(np.searchsorted(positions, high, side="right"))
+    if start >= stop:
+        raise ValueError(
+            f"Physical slice {section!r} selects no grid points within "
+            f"[{positions[0]:g}, {positions[-1]:g}]"
+        )
+    return start, stop
+
+
 @dataclass(frozen=True)
 class Samples:
     lower: np.ndarray
@@ -64,13 +80,7 @@ class Samples:
         if isinstance(physical, slice):
             # Compare in the units used by get_x() to avoid a round trip at the limits.
             displayed = positions if from_code == 1.0 else positions * from_code
-            start, stop = (
-                default if limit is None else np.searchsorted(displayed, limit)
-                for limit, default in (
-                    (physical.start, 0),
-                    (physical.stop, positions.size),
-                )
-            )
+            start, stop = physical_range(displayed, physical)
             step = 1 if physical.step is None else index(physical.step)
             if step < 1:
                 raise ValueError(
@@ -91,7 +101,10 @@ class Samples:
         if np.any(coords < edges[0] - edge_error) or np.any(
             coords > edges[-1] + edge_error
         ):
-            raise IndexError("physical coordinate outside the grid edges")
+            raise ValueError(
+                f"Physical coordinate {physical!r} outside the grid edges "
+                f"[{edges[0] / to_code:g}, {edges[-1] / to_code:g}]"
+            )
         right = np.searchsorted(positions, coords).clip(0, positions.size - 1)
         left = (right - 1).clip(0)
         left = np.where(coords >= positions[-1], positions.size - 1, left)

@@ -38,6 +38,7 @@ def _entry(name):
 
 def get_plot_preset(data, name, spec, *, units, los=None):
     """Return a palette and a fresh norm, without loading the variable."""
+    units = units.lower()
     entry = _entry(name)
     if entry is None or spec.unit is None:
         return None, None

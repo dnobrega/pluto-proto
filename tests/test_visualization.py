@@ -205,11 +205,27 @@ def test_bifrost_mhd_quantities_and_optional_native_fields(tmp_path):
     }.items():
         np.testing.assert_allclose(value(name), expected)
     np.testing.assert_allclose(value("eparb", 8), 1.0)
+    # The stored ex is the registered e_x, so it keeps its units and label.
+    assert dd.get_var_name("ex", snap=8) == "e_x"
+    assert dd.get_units("ex", snap=8) == "statV cm^-1"
+    np.testing.assert_array_equal(dd.get_var("ex", 8), dd.get_var("e_x", 8))
     np.testing.assert_allclose(value("sp_z", 8), -4.0)
     np.testing.assert_allclose(value("sp_ideal_z", 8), 16.0)
     np.testing.assert_allclose(value("eperpb", 8), np.sqrt(13.0))
     assert np.isinf(value("taurec3d", 8))
-    assert dd.info("hionne", 7)["source"] == "requires stored field"
+    for name in ("hionne", "eparb", "sp_z", "divb"):
+        info = dd.info(name, 7)
+        assert (info["available"], info["source"]) == (False, "unavailable")
+    assert dd.info("eparb", 8)["available"] and dd.info("va", 7)["source"] == "computed"
+    instrument = dd.info("aia193", 7)
+    assert instrument["available"] and instrument["response_table_available"]
+    assert instrument["response_metadata"] == dd.response_info("aia193")
+    assert dd.get_units("va", units="CGS") == "cm s^-1"
+    np.testing.assert_array_equal(
+        dd.get_var("va", 7, units="CGS"), dd.get_var("va", 7, units="cgs")
+    )
+    with pytest.raises(ValueError, match="Unknown variable 'nope'"):
+        dd.get_var("nope", 7)
     with pytest.raises(KeyError, match="requires an explicitly exported field"):
         value("eparb")
     for name in ("sp_z", "sp_h", "modsp", "abssp_z"):
@@ -241,6 +257,17 @@ def test_movie_encodes_temporal_los_and_scan(tmp_path):
     )
     second = dd.movie("tg", 7, scan="z", output="scan.mp4", **options)
     third = dd.movie("rho", [7, 9], los="x", z=slice(0, 4), output="los.mp4", **options)
+    assert first.name == "rho_0007_0009_0002_XY_z=0.15_x=-1.00-4.00.mp4"
+    # Scans of different regions must not share a file name.
+    scans = [
+        dd.movie("tg", 7, scan="z", **region, **options)
+        for region in ({}, {"x": slice(-1, 4)}, {"ix": slice(1, 3)})
+    ]
+    assert [path.name for path in scans] == [
+        "tg_0007_XY_scan-z=0.15-2.65_every=0001.mp4",
+        "tg_0007_XY_scan-z=0.15-2.65_every=0001_x=-1.00-4.00.mp4",
+        "tg_0007_XY_scan-z=0.15-2.65_every=0001_ix=1-3.mp4",
+    ]
     for path in (first, second, third):
         assert path.parent == tmp_path.resolve() / "movies"
         video = subprocess.check_output(

@@ -27,5 +27,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install '.[fast,plot,test]'
+      - run: python -m pip install '.[test]'
+      # Bifrost Proto is the reference for tests/test_bifrost_parity.py.
+      - run: python -m pip install git+https://github.com/dnobrega/bifrost-proto.git
       - run: python -m pytest -q

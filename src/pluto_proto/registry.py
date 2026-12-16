@@ -1,8 +1,14 @@
-"""Canonical quantities and a subset of the Bifrost Proto aliases."""
+"""Quantities under their Bifrost Proto names, with PLUTO-specific aliases."""
 
 from dataclasses import dataclass
 
 from .mhd import MHD_RECIPES
+
+
+class UnknownVariableError(ValueError, KeyError):
+    """A name that is neither registered nor stored in the snapshot."""
+
+    __str__ = ValueError.__str__
 
 
 @dataclass(frozen=True)
@@ -20,13 +26,13 @@ QUANTITIES = {
     "tg": Quantity("Gas temperature", "temperature", raw=("tg", "temperature")),
     "ne": Quantity("Electron number density", "number_density", raw=("ne",)),
     "nh": Quantity("Hydrogen number density", "number_density", raw=("nh",)),
-    "eint": Quantity("Thermal internal energy density", "energy_density"),
+    "e": Quantity("Thermal internal energy density", "energy_density", raw=("e",)),
     "cs": Quantity("Ideal-gas sound speed", "speed"),
     "va": Quantity("Alfvén speed", "speed"),
     "beta": Quantity("Ratio of gas pressure to magnetic pressure", "dimensionless"),
     "modb": Quantity("Magnetic field magnitude", "magnetic"),
     "modu": Quantity("Velocity magnitude", "speed"),
-    "divb_ct": Quantity(
+    "divb": Quantity(
         "Magnetic-field divergence, div(B), computed from the native CT face fluxes.",
         "magnetic_gradient",
     ),
@@ -35,8 +41,10 @@ QUANTITIES = {
         "magnetic_gradient",
     ),
     "divu": Quantity("Velocity divergence, div(u).", "velocity_gradient"),
-    "vorticity": Quantity(
-        "Magnitude of the velocity curl (vorticity).", "velocity_gradient"
+    "modcurlu": Quantity(
+        "Magnitude of the velocity curl (vorticity).",
+        "velocity_gradient",
+        raw=("modcurlu",),
     ),
 }
 ALIASES = {
@@ -44,9 +52,9 @@ ALIASES = {
     "prs": "pg",
     "p": "pg",
     "temperature": "tg",
-    "divb": "divb_ct",
+    "divb_ct": "divb",
 }
-_COMPAT_ALIASES = {"e": "eint", "modcurlu": "vorticity"}
+_COMPAT_ALIASES = {"eint": "e", "vorticity": "modcurlu"}
 INSTRUMENTS = (
     *(f"aia{channel}" for channel in (94, 131, 171, 193, 211, 304, 335)),
     "eui174",
@@ -86,15 +94,18 @@ for _i, _axis in enumerate("xyz", 1):
             f"curlb_{_axis}": Quantity(
                 f"{_axis.upper()} component of curl B", "magnetic_gradient"
             ),
-            f"vort_{_axis}": Quantity(
+            f"curlu_{_axis}": Quantity(
                 f"{_axis.upper()} component of the velocity curl, curl(u).",
                 "velocity_gradient",
+                raw=(f"curlu_{_axis}",),
             ),
             f"j_{_axis}": Quantity(
                 f"{_axis.upper()} electric current density", "current_density"
             ),
-            f"jxb_{_axis}": Quantity(
-                f"{_axis.upper()} Lorentz force density", "force_density"
+            f"lf_{_axis}": Quantity(
+                f"{_axis.upper()} Lorentz force density",
+                "force_density",
+                raw=(f"lf_{_axis}",),
             ),
             f"sp_{_axis}": Quantity(
                 f"{_axis.upper()} component of the total Poynting flux.",
@@ -120,8 +131,8 @@ for _i, _axis in enumerate("xyz", 1):
     )
     _COMPAT_ALIASES.update(
         {
-            f"curlu_{_axis}": f"vort_{_axis}",
-            f"lf_{_axis}": f"jxb_{_axis}",
+            f"vort_{_axis}": f"curlu_{_axis}",
+            f"jxb_{_axis}": f"lf_{_axis}",
             f"p{_axis}": f"p_{_axis}",
             f"e{_axis}": f"e_{_axis}",
             f"e{_axis}_ideal": f"e_ideal_{_axis}",
@@ -174,9 +185,11 @@ for _name, (_unit, _description) in _STORED.items():
 
 
 def canonical(name, stored=()):
+    """Resolve an alias. A stored field keeps its name unless it backs the alias."""
     name = name.lower()
-    if name in _COMPAT_ALIASES and name not in stored:
-        return _COMPAT_ALIASES[name]
+    target = _COMPAT_ALIASES.get(name)
+    if target is not None and (name not in stored or name in QUANTITIES[target].raw):
+        return target
     return ALIASES.get(name, name)
 
 

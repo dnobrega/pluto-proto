@@ -48,13 +48,13 @@ class Evaluation:
             return self.number_density(name, box)
         if name in ("modu", "modb"):
             return self.magnitude(name[-1], box)
-        if name in ("eint", "cs", "va", "beta"):
+        if name in ("e", "cs", "va", "beta"):
             return self.thermodynamic(name, box)
-        if name == "divb_ct":
+        if name == "divb":
             for axis in range(self.data.mesh.dimensions):
                 if f"bx{axis + 1}s" not in self.snapshot.blocks:
                     raise ValueError(
-                        f"divb_ct requires native CT faces along {AXES[axis].upper()}"
+                        f"divb requires native CT faces along {AXES[axis].upper()}"
                     )
             result = divergence_ct(self.maps, self.data.mesh, box)
             scale = self.config.units.convert("magnetic", self.storage, "code")
@@ -62,11 +62,11 @@ class Evaluation:
             return result
         if name in ("divb_center", "divu"):
             return self.divergence("u" if name == "divu" else "b", box)
-        if name == "vorticity":
-            return self.magnitude("vort", box)
-        if name.startswith(("vort_", "curlb_", "j_")):
+        if name == "modcurlu":
+            return self.magnitude("curlu", box)
+        if name.startswith(("curlu_", "curlb_", "j_")):
             return self.curl(
-                "u" if name.startswith("vort_") else "b", AXES.index(name[-1]), box
+                "u" if name.startswith("curlu_") else "b", AXES.index(name[-1]), box
             )
         if name.startswith("sp_"):
             axis = AXES.index(name[-1])
@@ -78,7 +78,7 @@ class Evaluation:
                         "for the ideal-MHD flux"
                     )
             return total_poynting(self, box, axis)
-        if name.startswith("jxb_"):
+        if name.startswith("lf_"):
             return self.mhd_vector(name, box)
         if name.startswith("b_") and not name.endswith("_face"):
             normal = AXES.index(name[-1])
@@ -136,8 +136,8 @@ class Evaluation:
     def _magnitude_components(self, field, box):
         for axis in range(3):
             yield (
-                self.value(f"vort_{AXES[axis]}", box)
-                if field == "vort"
+                self.value(f"curlu_{AXES[axis]}", box)
+                if field == "curlu"
                 else self._component(field, axis, box)
             )
 
@@ -160,10 +160,10 @@ class Evaluation:
         return result
 
     def thermodynamic(self, name, box):
-        if name in ("eint", "cs"):
+        if name in ("e", "cs"):
             self.config.require_ideal("gamma")
             pressure = self.value("pg", box)
-            if name == "eint":
+            if name == "e":
                 return np.divide(pressure, self.config.gamma - 1.0, dtype=np.float64)
             raw_density = self.value("r", box)
             with np.errstate(divide="ignore", invalid="ignore"):
@@ -208,7 +208,7 @@ class Evaluation:
 
     def mhd_vector(self, name, box):
         axis = AXES.index(name[-1])
-        if name.startswith("jxb_"):
+        if name.startswith("lf_"):
             j, k = (axis + 1) % 3, (axis + 2) % 3
             result = self.curl("b", j, box)
             result *= self._component("b", k, box)

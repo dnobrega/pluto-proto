@@ -1,13 +1,12 @@
 """Bifrost-style cuts and projections, drawn with imshow on uniform axes."""
 
-import os
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import numpy as np
 
 from .mesh import AXES, location_axis
+from .plot_naming import megametres, plane_label, publish
 from .registry import canonical
 from .selection import Samples
 from .units import unit_label
@@ -127,7 +126,9 @@ def read_plane(
     snapshot = data._snapshot(snap)
     name = canonical(var, snapshot.blocks)
     spec = data._spec(name, snapshot)
-    if units is None:
+    if units is not None:
+        units = units.lower()
+    else:
         units = (
             data.config.storage_units.get(snapshot.format, "code")
             if spec.unit is None
@@ -278,6 +279,9 @@ def plot(
 
     Stretched axes are interpolated to uniform spacing and shown with ``imshow``.
     LOS integrals use the native cells and are interpolated afterwards.
+
+    ``png=True`` saves a descriptive name under ``plots/``. A bare filename goes to
+    the same directory, and other relative paths start at the output directory.
     """
     import matplotlib.pyplot as plt
     from matplotlib.ticker import AutoMinorLocator
@@ -306,6 +310,22 @@ def plot(
         "centered": centered,
         "engine": engine,
     }
+    if png:
+        # Reject a bad destination before reading or drawing anything.
+        if (
+            not isinstance(dpi, (int, np.integer))
+            or isinstance(dpi, (bool, np.bool_))
+            or dpi < 1
+        ):
+            raise ValueError("dpi must be a positive integer")
+        snapshot = data._snapshot(snap)
+        axis, physical, indexed = _selectors(x, y, z, ix, iy, iz, los)
+        mode = plane_label(
+            axis, los, bounds, physical, indexed, megametres(data, coord_units)
+        )
+        path = _png_path(data, var, snapshot, png, mode)
+        if path.exists() and not overwrite:
+            raise FileExistsError(f"{path} already exists; set overwrite=True")
     plane = read_plane(data, var, snap, **read_options, _preloaded=_preloaded)
     resolve_style(
         data, plane.name, plane.spec, plane.values, plane.units, los, image_options
@@ -348,25 +368,11 @@ def plot(
             ax, data, contours, plane.snapshot.number, **read_options
         )
     if cbar:
-        label = label if unit == "1" else f"{label} ({unit})"
+        label = label if not unit else f"{label} ({unit})"
         _add_colorbar(fig, ax, image, label, cbar_position)
     if png:
-        if (
-            not isinstance(dpi, (int, np.integer))
-            or isinstance(dpi, (bool, np.bool_))
-            or dpi < 1
-        ):
-            raise ValueError("dpi must be a positive integer")
-        if png is True:
-            mode = plane_suffix(plane.axis, los, plane.bounds, (x, y, z), (ix, iy, iz))
-            path = (
-                data.folder
-                / "plots"
-                / f"{plane.name}_{plane.snapshot.number:04d}_{mode}.png"
-            )
-        else:
-            path = data.folder / Path(png).expanduser()
-        _save_png(fig, path, overwrite, dpi=dpi)
+        with publish(path, overwrite) as scratch:
+            fig.savefig(scratch, dpi=dpi, format="png", bbox_inches="tight")
     return fig, ax, image
 
 
@@ -399,43 +405,14 @@ def _add_colorbar(fig, ax, image, label, position):
     return bar
 
 
-def plane_suffix(axis, los, bounds, physical, indexed):
-    direction = AXES[axis]
-    if los is not None:
-        mode = (
-            f"los-{los}"
-            if bounds is None
-            else f"los-{los}_{bounds[0]:g}to{bounds[1]:g}"
-        )
-    elif physical[axis] is not None:
-        mode = f"{direction}-{physical[axis]:g}"
-    else:
-        mode = f"i{direction}-{indexed[axis]}"
-    parts = [mode]
-    for i in range(3):
-        if i == axis:
-            continue
-        for key, values in ((AXES[i], physical), ("i" + AXES[i], indexed)):
-            section = values[i]
-            if isinstance(section, slice) and (
-                section.start is not None or section.stop is not None
-            ):
-                parts.append(
-                    f"{key}-{section.start if section.start is not None else 'min'}"
-                    f"to{section.stop if section.stop is not None else 'max'}"
-                )
-    return "_".join(parts)
-
-
-def _save_png(fig, path, overwrite, *, dpi=300):
-    """Publish a complete file while preserving the no-clobber guarantee."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists() and not overwrite:
-        raise FileExistsError(path)
-    with TemporaryDirectory(prefix=".pluto-plot-", dir=path.parent) as directory:
-        scratch = Path(directory) / path.name
-        fig.savefig(scratch, dpi=dpi, format="png", bbox_inches="tight")
-        if overwrite:
-            scratch.replace(path)
-        else:
-            os.link(scratch, path)
+def _png_path(data, name, snapshot, png, mode):
+    """Resolve a PNG path under the output directory, as in Bifrost Proto."""
+    directory = data.folder / "plots"
+    if png is True:
+        return directory / f"{name}_{snapshot.number:04d}_{mode}.png"
+    if not isinstance(png, (str, Path)):
+        raise TypeError("png must be False, True or a .png filename")
+    path = Path(png).expanduser()
+    if path.suffix.lower() != ".png":
+        raise ValueError("png must specify a .png filename")
+    return (directory if path.parent == Path(".") else data.folder) / path
