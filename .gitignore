@@ -13,4 +13,6 @@ dist/
 *.nbc
 *.nbi
 bifrost-proto-main.zip
+AGENTS.md
+ROADMAP_BIFROST.md
 !src/pluto_proto/resources/instrument_responses/*/*.npy
