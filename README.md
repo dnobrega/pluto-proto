@@ -18,7 +18,7 @@ PLUTO Proto provides efficient access to native and derived variables, physical 
 
 Bifrost Proto is released under the **[BSD 3-Clause License](LICENSE)**.
 
-If you use Bifrost Proto in scientific research, please cite the repository. Citation information is available in [`CITATION.cff`](CITATION.cff). Third-party attribution and licensing details are in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+If you use Bifrost Proto in scientific research, please cite the repository. Citation information is available in [`CITATION.cff`](CITATION.cff).
 
 ## Installation
 
