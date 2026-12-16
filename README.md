@@ -4,6 +4,16 @@ A Python toolkit for reading, analyzing, and visualizing Cartesian PLUTO MHD sim
 
 PLUTO Proto provides efficient access to native and derived variables, physical unit conversions, synthetic solar observations, 2D plots, and MP4 animations, following the philosophy of [Bifrost Proto](https://github.com/dnobrega/bifrost-proto)
 
+**Author:** 
+- Daniel Nóbrega-Siverio (Université Paris-Saclay, CEA, AIM; Rosseland Centre for Solar Physics, University of Oslo).
+
+**Contributors:**
+
+- Claude Opus 5.5 (Anthropic), AI assistant: code review, bug fixes, testing,
+  packaging and documentation.
+- ChatGPT (OpenAI), AI assistant: algorithm development, numerical optimization,
+  code review and documentation.
+
 ## License and citation
 
 Bifrost Proto is released under the **[BSD 3-Clause License](LICENSE)**.
@@ -161,3 +171,12 @@ On the same Mac ARM and snapshot, with warmed file pages and eight Numba threads
 | Six-channel AIA LOS-Z | 1.93 s | 2.23 s | 206.6 → 56.6 MiB |
 
 The benchmark script reports process RSS and page faults alongside timing, and reports the first call separately from repeat calls.
+
+
+## Acknowledgements
+
+This research has been supported by the European Research Council through the
+Synergy Grant number 810218 ("The Whole Sun", ERC-2018-SyG); by the Centre
+National d'Etudes Spatiales (CNES) Solar Orbiter project; by the Research
+Council of Norway through its Centres of Excellence scheme, project number
+262622.
