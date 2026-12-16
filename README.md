@@ -150,7 +150,7 @@ Spatial scans along X and Y read and evaluate the selected volume in native Z sl
 
 ## Bifrost quantity compatibility
 
-The catalogue recognizes the 248 canonical names and 49 historical aliases in Bifrost Proto 0.1.47. `variables(include_aliases=True)` lists the names. For an individual variable, `info()` reports its location, units and whether a native field is used.
+The catalogue recognizes the 248 canonical names and 49 historical aliases in Bifrost Proto 0.1.47. `variables("velocity divergence")` searches names, aliases, descriptions and unit categories. Pass `include_aliases=True` to include aliases in the returned list. `info("absdivu")` reports the description, aliases, mesh location, unit category (`inverse_time`), plain units (`s^-1`) and whether a native field is used. Use `latex=True` for MathText superscripts.
 
 | Family | PLUTO source |
 | --- | --- |

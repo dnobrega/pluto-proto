@@ -27,15 +27,17 @@ QUANTITIES = {
     "modb": Quantity("Magnetic field magnitude", "magnetic"),
     "modu": Quantity("Velocity magnitude", "speed"),
     "divb_ct": Quantity(
-        "Finite-volume divergence of the native CT face field", "magnetic_gradient"
+        "Magnetic-field divergence, div(B), computed from the native CT face fluxes.",
+        "magnetic_gradient",
     ),
     "divb_center": Quantity(
-        "Pointwise divergence of the cell-centered magnetic field", "magnetic_gradient"
+        "Magnetic-field divergence, div(B), computed with cell-centered differences.",
+        "magnetic_gradient",
     ),
-    "divu": Quantity(
-        "Pointwise divergence of the cell-centered velocity", "velocity_gradient"
+    "divu": Quantity("Velocity divergence, div(u).", "velocity_gradient"),
+    "vorticity": Quantity(
+        "Magnitude of the velocity curl (vorticity).", "velocity_gradient"
     ),
-    "vorticity": Quantity("Pointwise vorticity magnitude", "velocity_gradient"),
 }
 ALIASES = {
     "rho": "r",
@@ -85,7 +87,8 @@ for _i, _axis in enumerate("xyz", 1):
                 f"{_axis.upper()} component of curl B", "magnetic_gradient"
             ),
             f"vort_{_axis}": Quantity(
-                f"{_axis.upper()} vorticity component", "velocity_gradient"
+                f"{_axis.upper()} component of the velocity curl, curl(u).",
+                "velocity_gradient",
             ),
             f"j_{_axis}": Quantity(
                 f"{_axis.upper()} electric current density", "current_density"
@@ -141,10 +144,13 @@ for _name, (_unit, _description, _recipe) in MHD_RECIPES.items():
     QUANTITIES[_name] = Quantity(_description, _unit, raw=(_name,))
 
 _STORED = {
-    "qjoule": ("energy_rate_density", "Joule heating"),
-    "qvisc": ("energy_rate_density", "Viscous heating"),
-    "qthin": ("energy_rate_density", "Optically thin radiative losses"),
-    "qspitz": ("energy_rate_density", "Spitzer conductive heating or cooling"),
+    "qjoule": ("energy_rate_density", "Joule heating due to Ohmic dissipation."),
+    "qvisc": ("energy_rate_density", "Heating due to viscous dissipation."),
+    "qthin": ("energy_rate_density", "Cooling due to optically thin radiation."),
+    "qspitz": (
+        "energy_rate_density",
+        "Heating/cooling due to Spitzer thermal conduction.",
+    ),
     "qrad": ("energy_rate_density", "Full radiative heating or cooling"),
     "qgenrad": ("energy_rate_density", "Generalized radiative heating or cooling"),
     "hiontg": ("temperature", "Non-equilibrium hydrogen temperature"),
@@ -226,7 +232,10 @@ ABSOLUTE_SOURCES = {
 for _name, _source in ABSOLUTE_SOURCES.items():
     _spec = QUANTITIES[canonical(_source)]
     QUANTITIES[_name] = Quantity(
-        f"Absolute value of {_source}", _spec.unit, _spec.location, raw=(_name,)
+        f"Absolute value of {_source}. {_spec.description.rstrip('.')}.",
+        _spec.unit,
+        _spec.location,
+        raw=(_name,),
     )
 for _alias, _target in (*ALIASES.items(), *_COMPAT_ALIASES.items()):
     if f"abs{_target}" in ABSOLUTE_SOURCES:

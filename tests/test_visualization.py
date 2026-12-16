@@ -98,8 +98,8 @@ def test_publication_units_in_metadata_and_colorbars(tmp_path):
     write_grid(tmp_path, EDGES, 3)
     write_snapshot(tmp_path, fields)
     dd = PlutoData(tmp_path, config=CONFIG)
-    assert dd.get_unit_type("uz") == "speed"
-    assert dd.get_units("uz") == "km/s"
+    assert dd.get_unit_type("uz") == "velocity"
+    assert dd.get_units("uz") == "km s^-1"
     speed = "km s$^{-1}$"
     acceleration = "km s$^{-2}$"
     local = "DN cm$^{-1}$ s$^{-1}$ pix$^{-1}$"

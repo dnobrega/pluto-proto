@@ -214,7 +214,7 @@ def _identity(ctx, box, source):
 MHD_RECIPES = {
     "ee": (
         "specific_energy",
-        "Internal energy per unit mass",
+        "Specific internal energy per unit mass, e/r.",
         partial(_ratio, numerator="eint", denominator="r"),
     ),
     "theta_jb": ("angle", "Acute angle between current and magnetic field", _theta),
@@ -230,22 +230,22 @@ MHD_RECIPES = {
     ),
     "ldivb": (
         "length",
-        "Characteristic length |B|/|div B|",
+        "Characteristic magnetic divergence length, |B|/|div(B)|.",
         partial(_ratio, numerator="modb", denominator="divb_ct", absolute=True),
     ),
     "lcurlb": (
         "length",
-        "Characteristic length |B|/|curl B|",
+        "Characteristic magnetic curl length, |B|/|curl(B)|.",
         partial(_ratio, numerator="modb", denominator="modcurlb"),
     ),
     "ldivu": (
         "length",
-        "Characteristic length |u|/|div u|",
+        "Characteristic velocity divergence length, |u|/|div(u)|.",
         partial(_ratio, numerator="modu", denominator="divu", absolute=True),
     ),
     "lcurlu": (
         "length",
-        "Characteristic length |u|/|curl u|",
+        "Characteristic velocity curl length, |u|/|curl(u)|.",
         partial(_ratio, numerator="modu", denominator="vorticity"),
     ),
     "pb": ("pressure", "Magnetic pressure", _magnetic_pressure),
@@ -290,17 +290,17 @@ MHD_RECIPES = {
     ),
     "keparb": (
         "magnetic_electric_gradient",
-        "Magnitude of B crossed with curl of E parallel",
+        "K criterion, magnitude of B crossed with curl of E parallel.",
         partial(_induction_criterion, perpendicular=True),
     ),
     "taurec3d": (
         "time",
-        "Characteristic time from perpendicular curl of E parallel",
+        "Characteristic reconnection time from the perpendicular curl of E parallel.",
         partial(_induction_time, perpendicular=True),
     ),
     "taudif3d": (
         "time",
-        "Characteristic time from parallel curl of E parallel",
+        "Characteristic diffusion time from the parallel curl of E parallel.",
         partial(_induction_time, perpendicular=False),
     ),
     "gamma1": (
@@ -316,33 +316,49 @@ MHD_RECIPES = {
     "pg_eos": ("pressure", "Gas pressure for the ideal EOS", _ideal_pressure),
 }
 
-for _vector, _unit, _name, _dimensions in (
-    ("u", "speed", "u_h", 2),
-    ("b", "magnetic", "b_h", 2),
-    ("curlb", "magnetic_gradient", "modcurlb", 3),
-    ("j", "current_density", "modj", 3),
-    ("e", "electric_field", "mode", 3),
-    ("uperpb", "speed", "uperpb", 3),
-    ("eperpb", "electric_field", "eperpb", 3),
-    ("sp", "energy_flux", "sp_h", 2),
-    ("sp", "energy_flux", "modsp", 3),
-    ("sp_ideal", "energy_flux", "sp_ideal_h", 2),
-    ("sp_ideal", "energy_flux", "modsp_ideal", 3),
-    ("gradpg", "force_density", "gradpg_h", 2),
-    ("gradpg", "force_density", "modgradpg", 3),
-    ("gradpgor", "acceleration", "gradpgor_h", 2),
-    ("gradpgor", "acceleration", "modgradpgor", 3),
-    ("jxb", "force_density", "lf_h", 2),
-    ("jxb", "force_density", "modlf", 3),
-    ("lfor", "acceleration", "lfor_h", 2),
-    ("lfor", "acceleration", "modlfor", 3),
+for _vector, _unit, _label, _horizontal, _total in (
+    ("u", "speed", "velocity", "u_h", None),
+    ("b", "magnetic", "magnetic field", "b_h", None),
+    ("curlb", "magnetic_gradient", "magnetic-field curl", None, "modcurlb"),
+    ("j", "current_density", "electric current density", None, "modj"),
+    ("e", "electric_field", "total electric field", None, "mode"),
+    ("uperpb", "speed", "velocity perpendicular to B", None, "uperpb"),
+    (
+        "eperpb",
+        "electric_field",
+        "total electric field perpendicular to B",
+        None,
+        "eperpb",
+    ),
+    ("sp", "energy_flux", "Poynting flux", "sp_h", "modsp"),
+    ("sp_ideal", "energy_flux", "ideal-MHD Poynting flux", "sp_ideal_h", "modsp_ideal"),
+    (
+        "gradpg",
+        "force_density",
+        "pressure-gradient force density",
+        "gradpg_h",
+        "modgradpg",
+    ),
+    (
+        "gradpgor",
+        "acceleration",
+        "acceleration due to the pressure-gradient force",
+        "gradpgor_h",
+        "modgradpgor",
+    ),
+    ("jxb", "force_density", "Lorentz force density", "lf_h", "modlf"),
+    ("lfor", "acceleration", "Lorentz-force acceleration", "lfor_h", "modlfor"),
 ):
-    _direction = "Horizontal magnitude" if _dimensions == 2 else "Magnitude"
-    MHD_RECIPES[_name] = (
-        _unit,
-        f"{_direction} of {_vector}",
-        partial(_norm, vector=_vector, dimensions=_dimensions),
-    )
+    for _name, _dimensions, _prefix in (
+        (_horizontal, 2, "Horizontal magnitude"),
+        (_total, 3, "Magnitude"),
+    ):
+        if _name is not None:
+            MHD_RECIPES[_name] = (
+                _unit,
+                f"{_prefix} of the {_label}.",
+                partial(_norm, vector=_vector, dimensions=_dimensions),
+            )
 
 for _axis, _direction in enumerate(AXES):
     MHD_RECIPES.update(
@@ -405,16 +421,25 @@ for _axis, _direction in enumerate(AXES):
         }
     )
 
-for _source in ("qjoule", "qvisc", "qthin", "qspitz", "qrad", "qgenrad", "qpdv", "qlf"):
+for _source, _label in (
+    ("qjoule", "Joule heating"),
+    ("qvisc", "viscous heating"),
+    ("qthin", "optically thin radiative cooling"),
+    ("qspitz", "Spitzer thermal conduction"),
+    ("qrad", "full radiative-transfer heating/cooling"),
+    ("qgenrad", "generalized-radiation heating/cooling"),
+    ("qpdv", "compression/expansion work"),
+    ("qlf", "Lorentz-force work"),
+):
     MHD_RECIPES[_source + "or"] = (
         "specific_energy_rate",
-        f"{_source} per unit mass",
+        f"{_label[0].upper()}{_label[1:]} per unit mass.",
         partial(_ratio, numerator=_source, denominator="r"),
     )
     if _source != "qlf":
         MHD_RECIPES["tau" + _source] = (
             "time",
-            f"Internal-energy timescale for {_source}",
+            f"Internal-energy timescale for {_label}, e/|{_source}|.",
             partial(_timescale, source=_source),
         )
 

@@ -54,6 +54,17 @@ _UNITS = {
     "dimensionless": ((1.0, "1"), (1.0, "1"), (1.0, "1")),
 }
 _SYSTEMS = ("cgs", "solar", "si")
+_UNIT_TYPES = {
+    "speed": "velocity",
+    "velocity_gradient": "inverse_time",
+    "magnetic": "magnetic_field",
+    "emissivity": "instrument_emissivity",
+}
+
+
+def unit_type(kind):
+    """Return the public Bifrost unit category for a conversion key."""
+    return _UNIT_TYPES.get(kind, kind)
 
 
 def _plain_unit(kind, system):
@@ -81,11 +92,6 @@ def unit_label(kind, system, *, latex=False, integrated=False):
     plain = system if kind is None else _plain_unit(kind, system)
     if integrated and kind == "emissivity":
         plain = "DN/s/pix"
-    if not latex:
-        if integrated and kind != "emissivity":
-            return f"({plain}) × {_plain_unit('length', system)}"
-        return plain
-
     denominator = False
     powers = {}
     superscripts = "⁻⁰¹²³⁴⁵⁶⁷⁸⁹"
@@ -105,12 +111,13 @@ def unit_label(kind, system, *, latex=False, integrated=False):
         length = _plain_unit("length", system)
         powers[length] = powers.get(length, 0) + 1
     # Bifrost uses ordinary text spacing and MathText only for exponents.
+    exponent = "$^{{{}}}$" if latex else "^{}"
     parts = [
-        symbol + (f"$^{{{power}}}$" if power != 1 else "")
+        symbol + (exponent.format(power) if power != 1 else "")
         for symbol, power in powers.items()
         if power
     ]
-    return " ".join(parts) or "1"
+    return " ".join(parts) or ("1" if latex else "")
 
 
 @dataclass(frozen=True)

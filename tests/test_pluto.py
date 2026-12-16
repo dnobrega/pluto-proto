@@ -554,6 +554,26 @@ def test_maps_info_and_coordinates_are_independent(tmp_path):
     assert dd.get_x()[0] != 0.0
 
 
+def test_bifrost_style_metadata_and_keyword_search(tmp_path):
+    write_grid(tmp_path, EDGES, 3)
+    write_snapshot(tmp_path, rectangular_fields()[0])
+    dd = PlutoData(tmp_path, config=CONFIG)
+    info = dd.info("absdivu")
+    assert info["description"] == "Absolute value of divu. Velocity divergence, div(u)."
+    assert info["aliases"] == []
+    assert info["unit_type"] == dd.get_unit_type("absdivu") == "inverse_time"
+    assert info["units"] == "s^-1"
+    assert dd.info("absdivu", latex=True)["units"] == "s$^{-1}$"
+    assert "absdivu" in dd.variables("  VELOCITY DIVERGENCE ")
+    assert "absdivu" in dd.variables("inverse_time")
+    assert "modj" in dd.variables("electric current density")
+    assert "tauqspitz" in dd.variables("Spitzer thermal conduction")
+    assert "taurec3d" in dd.variables("reconnection time")
+    assert "b_x" in dd.variables("bx1")
+    assert "bx1" in dd.info("b_x")["aliases"]
+    assert dd.info("aia193")["unit_type"] == "instrument_emissivity"
+
+
 def test_png_names_and_permissions(tmp_path):
     matplotlib = pytest.importorskip("matplotlib")
     matplotlib.use("Agg")

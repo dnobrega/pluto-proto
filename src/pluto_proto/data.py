@@ -13,7 +13,7 @@ from .mesh import AXES, CartesianMesh, location_axis
 from .operators import derivative_stencil
 from .registry import INSTRUMENTS, QUANTITIES, Quantity, aliases, canonical
 from .selection import Samples, Selection, copy_scaled
-from .units import RunConfig, unit_label
+from .units import RunConfig, unit_label, unit_type
 
 _RESPONSE = re.compile(r"aia\d{2,3}|eui\d{3}|xrt_[a-z]+")
 
@@ -243,16 +243,25 @@ class PlutoData:
             )
         if query is None:
             return sorted(names)
-        query = query.lower()
-        return sorted(
-            name
-            for name in names
-            if query in name
-            or query
-            in self._spec(
-                canonical(name, snapshot.blocks), snapshot
-            ).description.lower()
-        )
+        query = query.strip().lower()
+        names_by_target = {}
+        for alias in aliases():
+            target = canonical(alias, snapshot.blocks)
+            if target != alias:
+                names_by_target.setdefault(target, []).append(alias)
+        matches = []
+        for name in names:
+            target = canonical(name, snapshot.blocks)
+            spec = self._spec(target, snapshot)
+            terms = (
+                name,
+                spec.description,
+                unit_type(spec.unit) or "",
+                *names_by_target.get(target, ()),
+            )
+            if any(query in term.lower() for term in terms):
+                matches.append(name)
+        return sorted(matches)
 
     def get_location(self, var, snap=None):
         snapshot = self._snapshot(snap)
@@ -261,7 +270,7 @@ class PlutoData:
     def get_unit_type(self, var, snap=None):
         """Return the registered unit category, or None for an unregistered field."""
         snapshot = self._snapshot(snap)
-        return self._spec(canonical(var, snapshot.blocks), snapshot).unit
+        return unit_type(self._spec(canonical(var, snapshot.blocks), snapshot).unit)
 
     def get_units(
         self, var, *, snap=None, units="solar", latex=False, integrated=False
@@ -303,8 +312,14 @@ class PlutoData:
                 source = f"centered from {face.name}"
         return {
             "name": name,
+            "aliases": sorted(
+                alias
+                for alias in aliases()
+                if alias != name and canonical(alias, snapshot.blocks) == name
+            ),
             "description": spec.description,
             "location": spec.location,
+            "unit_type": unit_type(spec.unit),
             "shape": self.mesh.location_shape(spec.location),
             "source": source,
             "units": self.get_units(
