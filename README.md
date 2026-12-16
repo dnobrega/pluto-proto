@@ -108,7 +108,7 @@ PLUTO Proto includes the **seven SDO/AIA EUV channels, Solar Orbiter/EUI HRI 174
 
 Local emissivity is `ne * nH * response` in DN cm⁻¹ s⁻¹ pix⁻¹. LOS integration gives DN s⁻¹ pix⁻¹. An existing `response_dir` setting can still override the bundled calibration.
 
-Plots and movies use LaTeX-style Matplotlib labels with upright unit symbols and superscripts. For custom figures and tables, use `dd.get_units("uz", latex=True)` or `dd.info("uz", latex=True)["units"]`. For a LOS-integrated label, use `dd.get_units("aia193", latex=True, integrated=True)`. The default `get_units()` output is plain text.
+Plots and movies use Bifrost Proto's unit typography, with ordinary spaces between upright symbols and MathText superscripts. In `units="solar"`, speeds use km s⁻¹, accelerations use km s⁻², and lengths use Mm. For custom figures and tables, use `dd.get_units("uz", latex=True)` or `dd.info("uz", latex=True)["units"]`. For a LOS-integrated label, use `dd.get_units("aia193", latex=True, integrated=True)`. The default `get_units()` output is plain text.
 
 To reproduce Bifrost Proto's coronal synthesis mask, add these top-level keys to `pluto-proto.toml`, before any TOML sections.
 

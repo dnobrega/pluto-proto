@@ -32,7 +32,7 @@ _UNITS = {
     "specific_energy_rate": ((1.0, "erg/g/s"), (1.0, "erg/g/s"), (1e-4, "W/kg")),
     "force_density": ((1.0, "dyn/cm³"), (1.0, "dyn/cm³"), (10.0, "N/m³")),
     "energy_flux": ((1.0, "erg/cm²/s"), (1.0, "erg/cm²/s"), (1e-3, "W/m²")),
-    "acceleration": ((1.0, "cm/s²"), (1.0, "cm/s²"), (1e-2, "m/s²")),
+    "acceleration": ((1.0, "cm/s²"), (1e-5, "km/s²"), (1e-2, "m/s²")),
     "angle": ((1.0, "rad"), (180.0 / pi, "deg"), (1.0, "rad")),
     "electric_field": (
         (1.0, "statV/cm"),
@@ -104,13 +104,13 @@ def unit_label(kind, system, *, latex=False, integrated=False):
     if integrated and kind != "emissivity":
         length = _plain_unit("length", system)
         powers[length] = powers.get(length, 0) + 1
+    # Bifrost uses ordinary text spacing and MathText only for exponents.
     parts = [
-        (rf"\mathrm{{{symbol}}}" if symbol != "deg" else r"{}^\circ")
-        + (f"^{{{power}}}" if power != 1 else "")
+        symbol + (f"$^{{{power}}}$" if power != 1 else "")
         for symbol, power in powers.items()
         if power
     ]
-    return "$" + r"\,".join(parts) + "$" if parts else "1"
+    return " ".join(parts) or "1"
 
 
 @dataclass(frozen=True)

@@ -100,17 +100,31 @@ def test_publication_units_in_metadata_and_colorbars(tmp_path):
     dd = PlutoData(tmp_path, config=CONFIG)
     assert dd.get_unit_type("uz") == "speed"
     assert dd.get_units("uz") == "km/s"
-    speed = r"$\mathrm{km}\,\mathrm{s}^{-1}$"
-    local = r"$\mathrm{DN}\,\mathrm{cm}^{-1}\,\mathrm{s}^{-1}\,\mathrm{pix}^{-1}$"
-    los = r"$\mathrm{DN}\,\mathrm{s}^{-1}\,\mathrm{pix}^{-1}$"
+    speed = "km s$^{-1}$"
+    acceleration = "km s$^{-2}$"
+    local = "DN cm$^{-1}$ s$^{-1}$ pix$^{-1}$"
+    los = "DN s$^{-1}$ pix$^{-1}$"
     assert dd.info("uz", latex=True)["units"] == speed
     assert dd.get_units("aia193", latex=True) == local
     assert dd.get_units("aia193", latex=True, integrated=True) == los
-    assert dd.get_units("rho", latex=True, integrated=True, units="cgs") == (
-        r"$\mathrm{g}\,\mathrm{cm}^{-2}$"
+    assert (
+        dd.get_units("rho", latex=True, integrated=True, units="cgs") == "g cm$^{-2}$"
     )
+    for var in ("gradpgor_x", "lfor_x"):
+        assert dd.get_units(var, latex=True) == acceleration
+        assert dd.get_units(var, latex=True, units="cgs") == "cm s$^{-2}$"
+        assert dd.get_units(var, latex=True, units="si") == "m s$^{-2}$"
+        solar = dd.get_var(var, 7, units="solar", dtype="float64")
+        cgs = dd.get_var(var, 7, units="cgs", dtype="float64")
+        assert np.any(cgs)
+        np.testing.assert_allclose(solar, cgs / 1e5)
+        _, norm = dd.get_plot_preset(var, units="cgs")
+        np.testing.assert_allclose(
+            (norm.vmin, norm.vmax, norm.linthresh), (-2e7, 2e7, 1e6)
+        )
     for var, selectors, units in (
-        ("uz", {"iz": 0}, speed),
+        ("va", {"iz": 0}, speed),
+        ("gradpgor_x", {"iz": 0}, acceleration),
         ("aia193", {"iz": 0}, local),
         ("aia193", {"los": "z"}, los),
     ):
