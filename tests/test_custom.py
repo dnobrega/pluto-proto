@@ -1,14 +1,19 @@
 """Uniform resampling, registered variables and 2D runs."""
 
 import shutil
+from collections import Counter
+from contextlib import nullcontext
 from dataclasses import replace
 from math import prod
 
 import numpy as np
 import pytest
+from matplotlib.colors import LogNorm
 from test_pluto import CONFIG, write_grid, write_snapshot
 
 from pluto_proto import PlutoData
+from pluto_proto.diagnostics import Evaluation
+from pluto_proto.memo import Memo
 from pluto_proto.selection import Samples, Selection, box_shape
 
 STRETCHED = tuple(
@@ -355,6 +360,108 @@ def test_nan_limits_are_rejected(tmp_path):
             with pytest.raises(ValueError, match="NaN"):
                 call(x=section)
     assert dd.get_x(x=slice(-np.inf, np.inf)).size == dd.shape[0]
+
+
+def electric_run(path, **options):
+    """Add the total electric field required by the eparb family."""
+    x, y, z = np.indices([axis.size - 1 for axis in STRETCHED], dtype=np.float64)
+    electric = {"ex": np.sin(x + y * z), "ey": 0.1 * x * y, "ez": np.cos(x - z)}
+    return make_run(path, extra=electric.items(), **options)[0]
+
+
+def test_intermediates_are_computed_once_per_block(tmp_path, monkeypatch):
+    dd = electric_run(tmp_path)
+    counts = Counter()
+    compute = Evaluation._compute
+
+    def counted(self, name, spec, box):
+        counts[name] += 1
+        return compute(self, name, spec, box)
+
+    monkeypatch.setattr(Evaluation, "_compute", counted)
+    for variable in ("theta_jb", "uperpb", "taurec3d", "modlf"):
+        counts.clear()
+        dd.get_var(variable, 7)
+        assert set(counts.values()) == {1}, variable
+
+    # A context shares them between calls and forgets them afterwards.
+    with dd.cache():
+        first = dd.get_var("theta_jb", 7, iz=3)
+        counts.clear()
+        np.testing.assert_array_equal(dd.get_var("theta_jb", 7, iz=3), first)
+        dd.get_var("modj", 7, iz=3)
+        assert not counts
+        dd.register_variable("ne")(lambda f: 2.0 * f("nh"))
+        ne, nh = (dd.get_var(name, 7, iz=3) for name in ("ne", "nh"))
+        np.testing.assert_allclose(ne, 2.0 * nh)
+    dd.get_var("modj", 7, iz=3)
+    assert counts["modj"] == 1
+    with pytest.raises(ValueError, match="positive"), dd.cache(memory_mib=0):
+        pass
+
+
+def test_results_do_not_depend_on_the_blocks_or_the_cache(tmp_path):
+    dd = electric_run(tmp_path, periodic=(True, False, False))
+    names = [name for name in dd.variables() if dd.info(name, 7)["available"]]
+    assert len(names) > 150
+    options = {"units": "code", "dtype": "float64"}
+    expected = {name: dd.get_var(name, 7, **options) for name in names}
+    for memory, shared in ((2**12, False), (2**15, False), (2**15, True)):
+        dd._memory = memory
+        with dd.cache() if shared else nullcontext():
+            for name in names:
+                np.testing.assert_allclose(
+                    dd.get_var(name, 7, **options),
+                    expected[name],
+                    rtol=1e-12,
+                    atol=1e-12,
+                    err_msg=name,
+                )
+
+
+def test_memo_stays_within_its_limit():
+    memo = Memo(100)
+    for key in range(5):
+        assert not memo.get(key, lambda: np.zeros(5)).flags.writeable
+    assert list(memo._arrays) == [3, 4] and memo._bytes == 80
+    memo.get("large", lambda: np.zeros(50))
+    assert list(memo._arrays) == [3, 4]
+
+
+def test_metadata_without_snapshots(tmp_path):
+    dd, _ = make_run(tmp_path)
+    expected = dd.variables("pressure")
+    units = dd.get_units("b_z")
+    for path in (*tmp_path.glob("*.dbl"),):
+        path.unlink()
+    assert dd.snaps == []
+    assert dd.variables("pressure") == expected and dd.get_units("b_z") == units
+    assert dd.get_var_name("temperature") == "tg"
+    assert dd.get_location("b_x_face") == "xface"
+    assert dd.get_unit_type("tg") == "temperature"
+    info = dd.info("tg")
+    assert info["available"] is info["source"] is info["snapshot"] is None
+    with pytest.raises(FileNotFoundError):
+        dd.get_var("tg")
+
+
+def test_labels_and_signs_of_limiting_cases(tmp_path):
+    plt = pytest.importorskip("matplotlib.pyplot")
+    plt.switch_backend("Agg")
+    shape = tuple(axis.size - 1 for axis in STRETCHED)
+    dd, _ = make_run(tmp_path, extra=[("prs", np.ones(shape))])
+    assert np.all(dd.get_var("hpg_grad", 7) == np.inf)
+    assert dd.get_units("b_z", units="code", integrated=True) == "code"
+    assert dd.get_units("tg", units="code", integrated=True) == "K code"
+
+    # A logarithmic colorbar of a map that is constant except for rounding.
+    dd.register_variable("flat", unit_type="length")(
+        lambda f: 1.0 + 1e-15 * (f.coordinate("x") > 0.0)
+    )
+    fig, _, image = dd.plot("flat", 7, los="z", norm=LogNorm())
+    fig.canvas.draw()
+    assert image.norm.vmin < image.norm.vmax
+    plt.close(fig)
 
 
 def test_two_dimensional_runs_need_no_cut(tmp_path):

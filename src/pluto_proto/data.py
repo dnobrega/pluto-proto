@@ -1,6 +1,7 @@
 """Public reader and analysis API."""
 
 import re
+from contextlib import contextmanager
 from dataclasses import replace
 from functools import cached_property
 from operator import index
@@ -9,7 +10,8 @@ from pathlib import Path
 import numpy as np
 
 from .diagnostics import Evaluation
-from .io.binary import BinaryIndex
+from .io.binary import BinaryIndex, Snapshot
+from .memo import Memo
 from .mesh import AXES, CartesianMesh, location_axis
 from .operators import derivative_stencil
 from .registry import (
@@ -68,6 +70,7 @@ class PlutoData:
         self._memory = int(memory_mib * 2**20)
         self._responses = {}
         self._registered, self._registered_aliases = {}, {}
+        self._shared_memo = None
 
     @property
     def fdir(self):
@@ -113,6 +116,12 @@ class PlutoData:
         if status is not None:
             raise OSError(f"Snapshot {number} is incomplete: {status}")
         return record
+
+    def _metadata_snapshot(self, snap):
+        """Return a snapshot to describe variables, empty if the run has none yet."""
+        if snap is None and not self.snaps:
+            return Snapshot(None, None, None, None, self.format, {}, {})
+        return self._snapshot(snap)
 
     def _coordinate(self, axis, *, faces, units):
         scale = self.config.units.convert("length", "code", units)
@@ -350,6 +359,8 @@ class PlutoData:
                 raise ValueError(f"Alias {alias!r} already names {target!r}")
             new_aliases[alias] = name
         self._registered[name] = spec
+        if self._shared_memo is not None:
+            self._shared_memo.clear()
         self._registered_aliases = {
             alias: target
             for alias, target in self._registered_aliases.items()
@@ -359,6 +370,8 @@ class PlutoData:
         def decorator(getter):
             if spec.location not in (None, "center"):
                 raise ValueError("Recipes are evaluated at cell centers")
+            if self._shared_memo is not None:
+                self._shared_memo.clear()
             self._registered[name] = replace(
                 spec, getter=getter, stored_only=False, location="center"
             )
@@ -454,7 +467,7 @@ class PlutoData:
 
         A query equal to a name or alias returns only that variable.
         """
-        snapshot = self._snapshot(snap)
+        snapshot = self._metadata_snapshot(snap)
         names = (
             set(QUANTITIES)
             | set(self._registered)
@@ -497,19 +510,19 @@ class PlutoData:
         return sorted(matches)
 
     def get_location(self, var, snap=None):
-        snapshot = self._snapshot(snap)
+        snapshot = self._metadata_snapshot(snap)
         return self._spec(self._canonical(var, snapshot), snapshot).location
 
     def get_unit_type(self, var, snap=None):
         """Return the registered unit category, or None for an unregistered field."""
-        snapshot = self._snapshot(snap)
+        snapshot = self._metadata_snapshot(snap)
         return unit_category(self._spec(self._canonical(var, snapshot), snapshot).unit)
 
     def get_units(
         self, var, *, snap=None, units="solar", latex=False, integrated=False
     ):
         """Return a plain or LaTeX unit label for a field or its LOS integral."""
-        snapshot = self._snapshot(snap)
+        snapshot = self._metadata_snapshot(snap)
         units = units.lower()
         spec = self._spec(self._canonical(var, snapshot), snapshot)
         if spec.unit is None:
@@ -537,18 +550,26 @@ class PlutoData:
         """Describe a variable and whether the snapshot and metadata provide it.
 
         ``source`` is the native field name, ``computed`` for a recipe,
-        ``missing_response_table`` or ``unavailable``.
+        ``missing_response_table`` or ``unavailable``. Without complete snapshots,
+        ``available`` and ``source`` are None.
         """
-        snapshot = self._snapshot(snap)
+        snapshot = self._metadata_snapshot(snap)
         name = self._canonical(var, snapshot)
         spec = self._spec(name, snapshot)
         raw = next(
             (snapshot.blocks[key] for key in spec.raw if key in snapshot.blocks), None
         )
-        available = self._available(name, spec, snapshot)
-        source = (
-            raw.name if raw is not None else "computed" if available else "unavailable"
-        )
+        if snapshot.number is None:
+            available = source = None
+        else:
+            available = self._available(name, spec, snapshot)
+            source = (
+                raw.name
+                if raw is not None
+                else "computed"
+                if available
+                else "unavailable"
+            )
         if units is None:
             units = (
                 self.config.storage_units.get(snapshot.format, "code")
@@ -635,6 +656,27 @@ class PlutoData:
                 for axis, positions, resample in zip(samples, grid, uniform)
             )
         )
+
+    @contextmanager
+    def cache(self, *, memory_mib=None):
+        """Reuse the intermediates of several calls on the same region.
+
+        The arrays are released at the end of the block. They take up to
+        ``memory_mib``, by default the working memory of the instance, so this suits
+        cuts and small regions::
+
+            with dd.cache():
+                beta = dd.get_var("beta", snap, z=2)
+                theta = dd.get_var("theta_jb", snap, z=2)
+        """
+        limit = self._memory if memory_mib is None else memory_mib * 2**20
+        if not np.isfinite(limit) or limit <= 0:
+            raise ValueError("memory_mib must be finite and positive")
+        previous, self._shared_memo = self._shared_memo, Memo(limit)
+        try:
+            yield self
+        finally:
+            self._shared_memo = previous
 
     def get_var(
         self,
@@ -726,6 +768,7 @@ class PlutoData:
             copy_scaled(ctx.maps.field(raw)[view_key], expanded, factor)
         else:
             for tile, box in selection.chunks(max(1, self._memory // 256)):
+                ctx.start_tile()
                 if raw is not None:
                     values = ctx.maps.field(raw)[box]
                 elif normal is not None:
@@ -776,7 +819,7 @@ class PlutoData:
 
     def get_var_name(self, var, *, latex=False, snap=None):
         """Get a canonical variable name or its Bifrost-style MathText label."""
-        snapshot = self._snapshot(snap)
+        snapshot = self._metadata_snapshot(snap)
         name = self._canonical(var, snapshot)
         if not latex:
             return name
@@ -788,7 +831,7 @@ class PlutoData:
         """Return the default colormap name and a fresh normalization instance."""
         from .plot_defaults import get_plot_preset
 
-        snapshot = self._snapshot(snap)
+        snapshot = self._metadata_snapshot(snap)
         name = self._canonical(var, snapshot)
         return get_plot_preset(
             self, name, self._spec(name, snapshot), units=units, los=los

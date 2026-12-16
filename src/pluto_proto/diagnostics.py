@@ -4,6 +4,7 @@ import numpy as np
 
 from .custom import evaluate
 from .io.binary import SnapshotMaps
+from .memo import Memo
 from .mesh import AXES, location_axis
 from .mhd import MHD_RECIPES, total_poynting
 from .operators import derivative, divergence_ct, face_box
@@ -20,6 +21,18 @@ class Evaluation:
         self.maps = SnapshotMaps(snapshot)
         self.storage = data.config.storage_units.get(snapshot.format, "code")
         self.running = set()  # Registered recipes being evaluated.
+        # Without dd.cache(), intermediates only last for the current tile.
+        self._memo = data._shared_memo or Memo(data._memory // 4)
+
+    def start_tile(self):
+        """Release the intermediates of the previous tile."""
+        if self._memo is not self.data._shared_memo:
+            self._memo.clear()
+
+    def reuse(self, key, box, compute):
+        """Compute an array once per box."""
+        limits = tuple((part.start, part.stop, part.step or 1) for part in box)
+        return self._memo.get((self.snapshot.number, key, limits), compute)
 
     def spec(self, name):
         """Return the session registration of a quantity, or the official one."""
@@ -60,6 +73,9 @@ class Evaluation:
             return (
                 source if scale == 1.0 else np.multiply(source, scale, dtype=np.float64)
             )
+        return self.reuse(name, box, lambda: self._compute(name, spec, box))
+
+    def _compute(self, name, spec, box):
         if spec.getter is not None:
             return evaluate(self, name, spec, box)
         if spec.stored_only:
@@ -230,6 +246,12 @@ class Evaluation:
         return result
 
     def curl(self, field, component, box):
+        """Return a curl component that recipes share, so it cannot be modified."""
+        return self.reuse(
+            ("curl", field, component), box, lambda: self._curl(field, component, box)
+        )
+
+    def _curl(self, field, component, box):
         j, k = (component + 1) % 3, (component + 2) % 3
         first = self.partial(field, k, j, box)
         first -= self.partial(field, j, k, box)
@@ -239,8 +261,7 @@ class Evaluation:
         axis = AXES.index(name[-1])
         if name.startswith("lf_"):
             j, k = (axis + 1) % 3, (axis + 2) % 3
-            result = self.curl("b", j, box)
-            result *= self._component("b", k, box)
+            result = self.curl("b", j, box) * self._component("b", k, box)
             result -= self.curl("b", k, box) * self._component("b", j, box)
             return result
         field = np.asarray(self._component("b", axis, box), dtype=np.float64)

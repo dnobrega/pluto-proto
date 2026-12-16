@@ -85,8 +85,17 @@ def derivative(read, box, axis, stencil):
         return result
     local_indices = indices[box[axis]]
     local_weights = weights[box[axis]]
-    center = read(box)
     origin, step = box[axis].start, box[axis].step or 1
+    low, high = int(local_indices.min()), int(local_indices.max()) + 1
+    if step == 1 and high - low <= local_indices.shape[0] + 2:
+        # Evaluate the box once with its neighbours, instead of once per column.
+        padded = read(box[:axis] + (slice(low, high),) + box[axis + 1 :])
+
+        def read(roi):
+            part = slice(roi[axis].start - low, roi[axis].stop - low)
+            return padded[(slice(None),) * axis + (part,)]
+
+    center = read(box)
     for column in range(indices.shape[1]):
         source = local_indices[:, column]
         # A periodic stencil can cross the file seam. Group evenly spaced runs

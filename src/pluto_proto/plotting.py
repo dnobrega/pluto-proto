@@ -304,6 +304,7 @@ def plot(
     the same directory, and other relative paths start at the output directory.
     """
     import matplotlib.pyplot as plt
+    from matplotlib.colors import LogNorm
     from matplotlib.ticker import AutoMinorLocator
 
     from .labels import latex_varname, reference_name
@@ -381,6 +382,10 @@ def plot(
         aspect=aspect,
         **image_options,
     )
+    low, high = image.get_clim()
+    if isinstance(image.norm, LogNorm) and 0.0 < high - low < 1e-9 * high:
+        # Matplotlib cannot draw the colorbar of a range at rounding level.
+        image.set_clim(0.9 * low, 1.1 * high)
     length = unit_label("length", coord_units)
     ax.set(
         xlabel=f"{AXES[horizontal]} ({length})",

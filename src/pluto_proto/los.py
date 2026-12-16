@@ -268,6 +268,7 @@ def integrate_los(
         )
         equation = ("ijk,i->jk", "ijk,j->ik", "ijk,k->ij")[axis]
         for tile in tiles(shape, budget):
+            ctx.start_tile()
             box = tuple(
                 slice(part.start + start, part.stop + start)
                 for part, start in zip(tile, starts)

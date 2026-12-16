@@ -142,7 +142,10 @@ def unit_label(kind, system, *, latex=False, integrated=False):
             length = "cm"
             if "Mm" in powers:
                 powers["cm"] = powers.get("cm", 0) + powers.pop("Mm")
-        powers[length] = powers.get(length, 0) + 1
+        if length == "code":
+            powers[length] = 1  # Code units are a system, not a unit with powers.
+        else:
+            powers[length] = powers.get(length, 0) + 1
     # Bifrost uses ordinary text spacing and MathText only for exponents.
     exponent = "$^{{{}}}$" if latex else "^{}"
     parts = [

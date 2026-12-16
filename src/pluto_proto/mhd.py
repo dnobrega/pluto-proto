@@ -116,7 +116,8 @@ def _vertical_ideal(ctx, box, emergence):
 def _pressure_gradient(ctx, box, axis):
     if axis >= ctx.data.mesh.dimensions:
         return np.zeros(box_shape(box), dtype=np.float64, order="F")
-    return -derivative(
+    # Subtracting from zero avoids -0.0, which would flip the sign of infinite heights.
+    return 0.0 - derivative(
         lambda roi: ctx.value("pg", roi), box, axis, ctx.data._stencils[axis]
     )
 
