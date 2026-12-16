@@ -1,4 +1,4 @@
-"""Bifrost-style cuts and projections on the native PLUTO mesh."""
+"""Bifrost-style cuts and projections, drawn with imshow on uniform axes."""
 
 import os
 from dataclasses import dataclass
@@ -9,13 +9,14 @@ import numpy as np
 
 from .mesh import AXES, location_axis
 from .registry import canonical
+from .selection import Samples
 from .units import unit_label
 
 
 @dataclass(frozen=True)
 class Plane:
     values: np.ndarray
-    edges: tuple
+    extent: tuple
     centers: tuple
     axis: int
     coordinate: float | None
@@ -84,6 +85,25 @@ def _projection_bounds(data, axis, physical, indexed, bounds, coord_units):
     return faces[start], faces[stop]
 
 
+def _uniform_axes(values, centers):
+    """Interpolate linearly to evenly spaced samples between the same end points.
+
+    Bifrost Proto does this for Z, its only stretched axis. PLUTO meshes can be
+    stretched along X and Y as well.
+    """
+    uniform = []
+    for axis, old in enumerate(centers):
+        new = np.linspace(old[0], old[-1], old.size)
+        if old.size > 2 and not np.allclose(
+            old, new, rtol=0.0, atol=1e-3 * (new[1] - new[0])
+        ):
+            samples = Samples.build(new, None, old, old, "linear", 1.0, 1.0)
+            mapped = samples.apply(values[..., None], axis, 0, slice(None))[..., 0]
+            values = mapped.astype(values.dtype, copy=False)
+        uniform.append(new)
+    return values, tuple(uniform)
+
+
 def read_plane(
     data,
     var,
@@ -112,8 +132,6 @@ def read_plane(
             data.config.storage_units.get(snapshot.format, "code")
             if spec.unit is None
             else "solar"
-            if los is None
-            else "cgs"
         )
     axis, physical, indexed = _selectors(x, y, z, ix, iy, iz, los)
     location = "center" if centered or los is not None else spec.location
@@ -167,18 +185,24 @@ def read_plane(
     if values.shape != shape:
         raise ValueError(f"Expected a 2-D plot of shape {shape}, got {values.shape}")
     mesh_edges = data.get_grid(units=coord_units)
-    edges, centers = [], []
+    centers = tuple(samples[i][part] for i, part in zip(transverse, region))
+    values, centers = _uniform_axes(values, centers)
+    extent = []
     normal = location_axis(location)
-    for i, part in zip(transverse, region):
+    for i, part, positions in zip(transverse, region, centers):
+        if positions.size > 1:
+            half = 0.5 * (positions[1] - positions[0])
+            extent.extend((positions[0] - half, positions[-1] + half))
+            continue
+        # A single sample has no spacing, so draw the width of its cell.
         faces = data._coordinate(i, faces=True, units=coord_units)
         if i == normal:
             faces = np.r_[faces[0], mesh_edges[i], faces[-1]]
-        edges.append(faces[part.start : part.stop + 1])
-        centers.append(samples[i][part])
+        extent.extend((faces[part.start], faces[part.stop]))
     return Plane(
         values,
-        tuple(edges),
-        tuple(centers),
+        tuple(extent),
+        centers,
         axis,
         coordinate,
         bounds,
@@ -250,7 +274,11 @@ def plot(
     _preloaded=None,
     **image_options,
 ):
-    """Draw a cut or streamed projection with the Bifrost Proto display presets."""
+    """Draw a cut or streamed projection with the Bifrost Proto display presets.
+
+    Stretched axes are interpolated to uniform spacing and shown with ``imshow``.
+    LOS integrals use the native cells and are interpolated afterwards.
+    """
     import matplotlib.pyplot as plt
     from matplotlib.ticker import AutoMinorLocator
 
@@ -297,12 +325,17 @@ def plot(
     )
     if los is not None:
         label = rf"$\int {label[1:-1]}\,\mathrm{{d}}{los}$"
-    image = ax.pcolormesh(*plane.edges, plane.values.T, shading="flat", **image_options)
+    image = ax.imshow(
+        plane.values.T,
+        origin="lower",
+        extent=plane.extent,
+        aspect=aspect,
+        **image_options,
+    )
     length = unit_label("length", coord_units)
     ax.set(
         xlabel=f"{AXES[horizontal]} ({length})",
         ylabel=f"{AXES[vertical]} ({length})",
-        aspect=aspect,
     )
     if minor_ticks:
         ax.xaxis.set_minor_locator(AutoMinorLocator())

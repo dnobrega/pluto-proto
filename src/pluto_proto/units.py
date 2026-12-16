@@ -87,11 +87,8 @@ def _plain_unit(kind, system):
     return _UNITS[kind][_SYSTEMS.index(system)][1]
 
 
-def unit_label(kind, system, *, latex=False, integrated=False):
-    """Format local and LOS-integrated units using the same conversion metadata."""
-    plain = system if kind is None else _plain_unit(kind, system)
-    if integrated and kind == "emissivity":
-        plain = "DN/s/pix"
+def _unit_powers(plain):
+    """Parse a registered unit into its symbols and integer powers."""
     denominator = False
     powers = {}
     superscripts = "⁻⁰¹²³⁴⁵⁶⁷⁸⁹"
@@ -107,8 +104,31 @@ def unit_label(kind, system, *, latex=False, integrated=False):
         powers[symbol] = powers.get(symbol, 0) + (
             -exponent if denominator else exponent
         )
+    return powers
+
+
+def integration_factor(kind, system):
+    """Convert the Mm powers of a solar unit to cm, the LOS length in solar units."""
+    if system != "solar" or kind is None:
+        return 1.0
+    return 1e8 ** _unit_powers(_plain_unit(kind, system)).get("Mm", 0)
+
+
+def unit_label(kind, system, *, latex=False, integrated=False):
+    """Format local and LOS-integrated units using the same conversion metadata.
+
+    As in Bifrost Proto, solar integrals run over cm and keep the other solar units.
+    """
+    plain = system if kind is None else _plain_unit(kind, system)
+    if integrated and kind == "emissivity":
+        plain = "DN/s/pix"
+    powers = _unit_powers(plain)
     if integrated and kind != "emissivity":
         length = _plain_unit("length", system)
+        if system == "solar":
+            length = "cm"
+            if "Mm" in powers:
+                powers["cm"] = powers.get("cm", 0) + powers.pop("Mm")
         powers[length] = powers.get(length, 0) + 1
     # Bifrost uses ordinary text spacing and MathText only for exponents.
     exponent = "$^{{{}}}$" if latex else "^{}"

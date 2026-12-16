@@ -12,6 +12,7 @@ dist/
 *.npz
 *.nbc
 *.nbi
+*.DS_Store
 bifrost-proto-main.zip
 AGENTS.md
 ROADMAP_BIFROST.md

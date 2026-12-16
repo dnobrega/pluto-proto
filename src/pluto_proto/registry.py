@@ -97,7 +97,7 @@ for _i, _axis in enumerate("xyz", 1):
                 f"{_axis.upper()} Lorentz force density", "force_density"
             ),
             f"sp_{_axis}": Quantity(
-                f"{_axis.upper()} Poynting flux (ideal if total electric field is unavailable)",
+                f"{_axis.upper()} component of the total Poynting flux.",
                 "energy_flux",
             ),
             f"e_{_axis}": Quantity(

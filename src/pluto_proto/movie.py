@@ -4,7 +4,6 @@ import os
 import shutil
 import subprocess
 from contextlib import nullcontext, suppress
-from functools import partial
 from itertools import pairwise
 from math import isfinite
 from operator import index
@@ -18,7 +17,6 @@ from .mesh import AXES
 from .plotting import _selectors, overlay, plane_suffix, read_plane, set_titles
 from .registry import canonical
 from .scan import prepare_scan
-from .units import unit_label
 
 
 def _temporal_frames(data, snapshots):
@@ -92,48 +90,6 @@ def _destination(folder, name, output, output_dir):
     if path.suffix.lower() != ".mp4":
         raise ValueError("Movie output must end in .mp4")
     return path
-
-
-def _movie_artist(ax, mesh, options):
-    # Keep QuadMesh for explicit mesh-specific styling such as cell edges.
-    if options.keys() - {
-        "aspect",
-        "bounds",
-        "cbar",
-        "cbar_position",
-        "centered",
-        "cmap",
-        "coord_units",
-        "engine",
-        "figsize",
-        "los_stream",
-        "low_memory",
-        "method",
-        "minor_ticks",
-        "norm",
-        "title",
-        "units",
-        "vmax",
-        "vmin",
-    }:
-        return mesh, mesh.set_array
-
-    from matplotlib.image import PcolorImage
-
-    coordinates = mesh.get_coordinates()
-    x, y = coordinates[0, :, 0], coordinates[:, 0, 1]
-    image = PcolorImage(
-        ax,
-        x,
-        y,
-        mesh.get_array().reshape(y.size - 1, x.size - 1),
-        cmap=mesh.cmap,
-        norm=mesh.norm,
-        zorder=mesh.get_zorder(),
-    )
-    ax.add_image(image)
-    mesh.remove()
-    return image, partial(image.set_data, x, y)
 
 
 def _write_movie(
@@ -364,26 +320,25 @@ def movie(
             _preloaded=None if read_frame is None else read_frame(first_frame).T,
         )
         try:
-            image, set_frame = _movie_artist(ax, image, options)
 
             def updates():
                 for frame in sequence:
                     snap, positions = select(frame)
 
                     def update(frame=frame, snap=snap, positions=positions):
-                        if read_frame is None:
-                            plane = read_plane(
-                                data, var, snap, **positions, **read_options
-                            )
-                            set_frame(plane.values.T)
-                            if options.get("title", True):
-                                set_titles(ax, data, plane, coord_units)
-                        else:
-                            set_frame(read_frame(frame))
-                            if options.get("title", True):
-                                ax._left_title.set_text(
-                                    f"{scan.upper()}={scan_positions[frame]:.2f} {unit_label('length', coord_units)}"
-                                )
+                        plane = read_plane(
+                            data,
+                            var,
+                            snap,
+                            **positions,
+                            **read_options,
+                            _preloaded=(
+                                None if read_frame is None else read_frame(frame).T
+                            ),
+                        )
+                        image.set_data(plane.values.T)
+                        if options.get("title", True):
+                            set_titles(ax, data, plane, coord_units)
                         if contours is not None:
                             return overlay(
                                 ax, data, contours, snap, **positions, **read_options

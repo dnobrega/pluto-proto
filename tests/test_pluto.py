@@ -387,20 +387,29 @@ def test_response_height_mask(tmp_path, engine):
             np.testing.assert_allclose(actual[name], expected[region], rtol=1e-13)
 
 
-def test_plot_preserves_grid_edges(tmp_path):
+def test_plot_interpolates_stretched_axes_for_imshow(tmp_path):
     matplotlib = pytest.importorskip("matplotlib")
     matplotlib.use("Agg")
     from matplotlib import pyplot as plt
+    from matplotlib.image import AxesImage
 
-    fields, _, _ = rectangular_fields()
+    fields, centers, _ = rectangular_fields()
     write_grid(tmp_path, EDGES, 3)
     write_snapshot(tmp_path, fields)
     dd = PlutoData(tmp_path, config=CONFIG)
-    fig, _, image = dd.plot("tg", 7, iz=0, png=True)
+    # rho is linear in x and y, so interpolation must reproduce it exactly.
+    fig, _, image = dd.plot("rho", 7, iz=0, units="code", png=True)
+    x, y = (np.linspace(axis[0], axis[-1], axis.size) for axis in centers[:2])
+    half_x, half_y = (x[1] - x[0]) / 2, (y[1] - y[0]) / 2
     try:
-        np.testing.assert_array_equal(image.get_coordinates()[0, :, 0], EDGES[0])
-        np.testing.assert_array_equal(image.get_coordinates()[:, 0, 1], EDGES[1])
-        assert (tmp_path / "plots" / "tg_0007_iz-0.png").is_file()
+        assert isinstance(image, AxesImage)
+        expected = 1.0 + 0.03 * x[:, None] + 0.08 * y + 0.02 * centers[2][0]
+        np.testing.assert_allclose(image.get_array(), expected.T, rtol=1e-6)
+        np.testing.assert_allclose(
+            image.get_extent(),
+            (x[0] - half_x, x[-1] + half_x, y[0] - half_y, y[-1] + half_y),
+        )
+        assert (tmp_path / "plots" / "r_0007_iz-0.png").is_file()
     finally:
         plt.close(fig)
 
@@ -632,7 +641,6 @@ def test_bifrost_names_and_other_instruments(tmp_path):
         ("modcurlu", "vorticity"),
         ("curlu_x", "vort_x"),
         ("lf_y", "jxb_y"),
-        ("sp_ideal_z", "sp_z"),
     ):
         np.testing.assert_array_equal(dd.get_var(bifrost, 7), dd.get_var(pluto, 7))
     assert {"aia94", "aia193", "eui174", "xrt_bethin"} <= set(dd.variables())

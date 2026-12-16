@@ -11,6 +11,7 @@ from .diagnostics import Evaluation
 from .mesh import AXES, location_axis
 from .registry import canonical
 from .selection import box_shape, tiles
+from .units import integration_factor
 
 
 @dataclass(frozen=True)
@@ -167,13 +168,17 @@ def integrate_los(
     los="z",
     bounds=None,
     coord_units="solar",
-    units="cgs",
+    units="solar",
     dtype="float64",
     centered=False,
     engine="auto",
     region=None,
 ):
-    """Integrate with native cell widths and return a map or a mapping of maps."""
+    """Integrate with native cell widths and return a map or a mapping of maps.
+
+    With ``units="solar"`` the path length is in cm, so ``b_z`` gives G cm and
+    ``u_z`` gives km s^-1 cm. ``get_units(var, integrated=True)`` has the label.
+    """
     if los not in ("x", "y", "z"):
         raise ValueError("los must be 'x', 'y' or 'z'")
     axis = AXES.index(los)
@@ -221,6 +226,7 @@ def integrate_los(
             raw = ctx.raw(spec.raw) if normal is None else None
             source = ctx.storage if raw is not None else "code"
             factor = data.config.units.convert(spec.unit, source, units)
+            factor *= integration_factor(spec.unit, units)
             ordinary.append((i, name, raw, normal, factor))
 
     # Separate maps stay contiguous and do not keep the other channels in memory.
@@ -248,7 +254,10 @@ def integrate_los(
         ]
         budget = max(1, data._memory // 256)
         weighted = (
-            widths * data.config.units.convert("length", "code", units)
+            widths
+            * data.config.units.convert(
+                "length", "code", "cgs" if units == "solar" else units
+            )
             if ordinary
             else None
         )

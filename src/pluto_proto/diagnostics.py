@@ -68,11 +68,17 @@ class Evaluation:
             return self.curl(
                 "u" if name.startswith("vort_") else "b", AXES.index(name[-1]), box
             )
-        if name.startswith("sp_") and any(
-            self.raw(QUANTITIES[f"e_{axis}"].raw) is not None for axis in AXES
-        ):
-            return total_poynting(self, box, AXES.index(name[-1]))
-        if name.startswith(("jxb_", "sp_")):
+        if name.startswith("sp_"):
+            axis = AXES.index(name[-1])
+            for i in {0, 1, 2} - {axis}:
+                if self.raw(QUANTITIES[f"e_{AXES[i]}"].raw) is None:
+                    raise KeyError(
+                        f"{name!r} requires the total electric field 'e_{AXES[i]}' in "
+                        f"snapshot {self.snapshot.number}; use 'sp_ideal_{AXES[axis]}' "
+                        "for the ideal-MHD flux"
+                    )
+            return total_poynting(self, box, axis)
+        if name.startswith("jxb_"):
             return self.mhd_vector(name, box)
         if name.startswith("b_") and not name.endswith("_face"):
             normal = AXES.index(name[-1])

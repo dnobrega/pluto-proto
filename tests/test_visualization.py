@@ -50,7 +50,8 @@ def test_bifrost_style_and_native_roi(tmp_path):
     np.testing.assert_array_equal(
         image.get_array(), temperature[1:3, 1:3, 0].astype("f4").T
     )
-    np.testing.assert_array_equal(image.get_coordinates()[0, :, 0], EDGES[0][1:4])
+    # The extent keeps the selected centers, with half a pixel on each side.
+    np.testing.assert_allclose(image.get_extent(), (-1.7, 1.9, 0.25, 4.25))
     assert ax._pluto_contours is not None
     plt.close(fig)
 
@@ -110,6 +111,22 @@ def test_publication_units_in_metadata_and_colorbars(tmp_path):
     assert (
         dd.get_units("rho", latex=True, integrated=True, units="cgs") == "g cm$^{-2}$"
     )
+    # Solar LOS integrals run over cm, with the labels of Bifrost Proto.
+    for var, unit, to_cgs in (
+        ("b_z", "G cm", 1.0),
+        ("rho", "g cm^-2", 1.0),
+        ("uz", "km s^-1 cm", 1e5),
+        ("lfor_x", "km s^-2 cm", 1e5),
+        ("curlb_z", "G", 1.0),
+        ("lcurlb", "cm^2", 1.0),
+        ("beta", "cm", 1.0),
+        ("theta_jb", "deg cm", np.pi / 180.0),
+    ):
+        assert dd.get_units(var, integrated=True) == unit
+        np.testing.assert_allclose(
+            dd.integrate_los(var, 7) * to_cgs,
+            dd.integrate_los(var, 7, units="cgs"),
+        )
     for var in ("gradpgor_x", "lfor_x"):
         assert dd.get_units(var, latex=True) == acceleration
         assert dd.get_units(var, latex=True, units="cgs") == "cm s$^{-2}$"
@@ -127,6 +144,7 @@ def test_publication_units_in_metadata_and_colorbars(tmp_path):
         ("gradpgor_x", {"iz": 0}, acceleration),
         ("aia193", {"iz": 0}, local),
         ("aia193", {"los": "z"}, los),
+        ("uz", {"los": "z"}, speed + " cm"),
     ):
         fig, _, _ = dd.plot(var, 7, **selectors)
         try:
@@ -181,7 +199,6 @@ def test_bifrost_mhd_quantities_and_optional_native_fields(tmp_path):
         "sp_ideal_z": 16.0,
         "sp_ideal_emerg_z": 16.0,
         "sp_ideal_shear_z": 0.0,
-        "sp_z": 16.0,
         "qrador": -0.5,
         "absqrad": 1.0,
         "tauqrad": 6.0,
@@ -195,6 +212,9 @@ def test_bifrost_mhd_quantities_and_optional_native_fields(tmp_path):
     assert dd.info("hionne", 7)["source"] == "requires stored field"
     with pytest.raises(KeyError, match="requires an explicitly exported field"):
         value("eparb")
+    for name in ("sp_z", "sp_h", "modsp", "abssp_z"):
+        with pytest.raises(KeyError, match="use 'sp_ideal_"):
+            value(name)
     assert {"tau500", "ldivb", "abspx", "xrt_bethin"} <= set(
         dd.variables(include_aliases=True)
     )

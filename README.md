@@ -108,7 +108,7 @@ PLUTO Proto includes the **seven SDO/AIA EUV channels, Solar Orbiter/EUI HRI 174
 
 Local emissivity is `ne * nH * response` in DN cm⁻¹ s⁻¹ pix⁻¹. LOS integration gives DN s⁻¹ pix⁻¹. An existing `response_dir` setting can still override the bundled calibration.
 
-Plots and movies use Bifrost Proto's unit typography, with ordinary spaces between upright symbols and MathText superscripts. In `units="solar"`, speeds use km s⁻¹, accelerations use km s⁻², and lengths use Mm. For custom figures and tables, use `dd.get_units("uz", latex=True)` or `dd.info("uz", latex=True)["units"]`. For a LOS-integrated label, use `dd.get_units("aia193", latex=True, integrated=True)`. The default `get_units()` output is plain text.
+Plots and movies use Bifrost Proto's unit typography, with ordinary spaces between upright symbols and MathText superscripts. In `units="solar"`, speeds use km s⁻¹, accelerations use km s⁻², and lengths use Mm. LOS integrals in `units="solar"`, the default, run over cm as in Bifrost Proto, so `b_z` gives G cm and `u_z` gives km s⁻¹ cm. For custom figures and tables, use `dd.get_units("uz", latex=True)` or `dd.info("uz", latex=True)["units"]`. For a LOS-integrated label, use `dd.get_units("aia193", latex=True, integrated=True)`. The default `get_units()` output is plain text.
 
 To reproduce Bifrost Proto's coronal synthesis mask, add these top-level keys to `pluto-proto.toml`, before any TOML sections.
 
@@ -144,7 +144,7 @@ dd.movie("aia171", dd.snaps, los="x", z=slice(0, 60), fps=12)
 dd.movie("b_z", snap, scan="z", z=slice(0, 20), every=4)
 ```
 
-Cuts and contour overlays use the native mesh, including stretched cells. A physical slice along the LOS clips the integration path, while slices on the other axes select the displayed region. LOS projections always use bounded tiles. Movies require FFmpeg with `libx264` and are saved under `movies/` in the output directory by default. A movie fixes the normalization after the first frame, reuses the same figure and streams frames directly to FFmpeg. Use `output=` for a custom path and `overwrite=True` to replace an existing MP4.
+Figures use `imshow`, as in Bifrost Proto. Stretched axes are interpolated linearly onto the same number of evenly spaced samples, for both the image and its contours. LOS integrals are computed on the native cells and interpolated afterwards. Where cells are much smaller than the average spacing, the image has less detail than the mesh. Use `get_var()` with `get_xf()`, `get_yf()` and `get_zf()` to draw native cells. A physical slice along the LOS clips the integration path, while slices on the other axes select the displayed region. LOS projections always use bounded tiles. Movies require FFmpeg with `libx264` and are saved under `movies/` in the output directory by default. A movie fixes the normalization after the first frame, reuses the same figure and streams frames directly to FFmpeg. Use `output=` for a custom path and `overwrite=True` to replace an existing MP4.
 
 Spatial scans along X and Y read and evaluate the selected volume in native Z slabs, then reuse the results when encoding. Small scans fit in memory. Larger scans use a temporary `float32` file in the system temporary directory (or `TMPDIR`), sized at four bytes per selected cell, and clean it up when encoding finishes. The `plot` extra includes `tqdm` for a single progress bar in notebooks and terminals. The bar switches from counting prepared slabs to counting encoded frames when applicable. Pass `progress=False` to silence it. `movie()` returns the path to the completed MP4.
 
@@ -155,7 +155,7 @@ The catalogue recognizes the 248 canonical names and 49 historical aliases in Bi
 | Family | PLUTO source |
 | --- | --- |
 | Momentum, energies, Mach numbers, velocity projections, field angles, pressure gradients and force terms | Cell-centred calculations on the native mesh. `divb` uses the actual CT faces. |
-| `e_ideal_*`, `sp_ideal_*`, `sp_ideal_emerg_z`, `sp_ideal_shear_z` | The ideal contribution is reconstructed from velocity and magnetic field. `sp_*` uses the exported total electric field when present and retains the ideal fallback on primitive-only outputs. |
+| `e_ideal_*`, `sp_ideal_*`, `sp_ideal_emerg_z`, `sp_ideal_shear_z` | The ideal contribution is reconstructed from velocity and magnetic field. `sp_*` is the total flux and raises an error unless the total electric field is exported. |
 | `eparb`, `eperpb`, `keparb`, `taurec3d`, `taudif3d` | Export the full electric field as `e_x`, `e_y`, `e_z` or `ex`, `ey`, `ez` in the configured storage units. |
 | `tg_eos`, `pg_eos`, `gamma1`, `cs_gamma`, `hpg_hydro` | The configured ideal EOS supplies the thermodynamic values. `hpg_hydro` also requires the gravity magnitude as `gravity` in cm/s². |
 | `qjoule`, `qvisc`, `qthin`, `qspitz`, `qrad`, `qgenrad`, non-equilibrium populations, opacities and `tau500` | Use matching native output fields. Per-mass rates and timescales use these sources where available. |
