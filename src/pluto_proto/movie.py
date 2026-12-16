@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory, TemporaryFile
 
 import numpy as np
 
-from ._progress import progress_items
+from ._progress import movie_progress
 from .mesh import AXES
 from .plotting import _selectors, overlay, plane_suffix, read_plane, set_titles
 from .registry import canonical
@@ -203,27 +203,30 @@ def _write_movie(
         with subprocess.Popen(command, stdin=subprocess.PIPE, stderr=errors) as encoder:
             broken_pipe = None
             try:
-                with progress_items(
-                    frames,
-                    enabled=progress,
-                    total=total,
-                    desc=f"Encoding {path.name}",
-                    unit="frame",
-                ) as updates:
-                    for i, update in enumerate(updates):
-                        if i:
-                            if contour is not None:
-                                contour.remove()
-                            contour = update()
-                            if contour is not None:
-                                contour.set_animated(True)
-                        canvas.restore_region(background)
-                        ax.draw_artist(image)
+                updates = (
+                    frames
+                    if progress is None
+                    else progress(
+                        frames,
+                        total=total,
+                        desc=f"Encoding {path.name}",
+                        unit="frame",
+                    )
+                )
+                for i, update in enumerate(updates):
+                    if i:
                         if contour is not None:
-                            ax.draw_artist(contour)
-                        for artist in moving[1:]:
-                            ax.draw_artist(artist)
-                        encoder.stdin.write(canvas.buffer_rgba())
+                            contour.remove()
+                        contour = update()
+                        if contour is not None:
+                            contour.set_animated(True)
+                    canvas.restore_region(background)
+                    ax.draw_artist(image)
+                    if contour is not None:
+                        ax.draw_artist(contour)
+                    for artist in moving[1:]:
+                        ax.draw_artist(artist)
+                    encoder.stdin.write(canvas.buffer_rgba())
                 encoder.stdin.close()
             except BrokenPipeError as error:
                 broken_pipe = error
@@ -331,21 +334,23 @@ def movie(
     )
     if path.exists() and not overwrite:
         raise FileExistsError(path)
-    cache = (
-        nullcontext()
-        if scan is None
-        else prepare_scan(
-            data,
-            var,
-            initial,
-            axis,
-            sequence,
-            selectors,
-            read_options,
-            progress=progress,
-        )
-    )
-    with cache as read_frame:
+    with (
+        movie_progress(progress) as track,
+        (
+            nullcontext()
+            if scan is None
+            else prepare_scan(
+                data,
+                var,
+                initial,
+                axis,
+                sequence,
+                selectors,
+                read_options,
+                progress=track,
+            )
+        ) as read_frame,
+    ):
         first_frame = sequence[0]
         first_snap, first_selectors = select(first_frame)
         fig, ax, image = data.plot(
@@ -399,7 +404,7 @@ def movie(
                 crf=crf,
                 preset=preset,
                 dpi=dpi,
-                progress=progress,
+                progress=track,
                 total=len(sequence),
                 overwrite=overwrite,
             )

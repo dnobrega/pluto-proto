@@ -214,9 +214,7 @@ def test_staged_scans_match_native_cuts(tmp_path, axis, memory_mib):
     first, last = centers[1 - axis][[1, 9]]
     selections = {other: slice(first, last), "iz": slice(2, 8)}
     frames = range(9, 0, -2)
-    with prepare_scan(
-        dd, "va", 7, axis, frames, selections, {}, progress=False
-    ) as read:
+    with prepare_scan(dd, "va", 7, axis, frames, selections, {}) as read:
         assert read is not None
         for frame in frames:
             expected = dd.get_var("va", 7, **selections, **{"i" + "xy"[axis]: frame}).T
@@ -225,6 +223,7 @@ def test_staged_scans_match_native_cuts(tmp_path, axis, memory_mib):
 
 def test_scan_movie_reports_total_progress(tmp_path, capsys, monkeypatch):
     pytest.importorskip("matplotlib")
+    tqdm_auto = pytest.importorskip("tqdm.auto")
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         pytest.skip("FFmpeg and FFprobe are required for an encoding test")
     fields, _, _ = rectangular_fields()
@@ -239,8 +238,19 @@ def test_scan_movie_reports_total_progress(tmp_path, capsys, monkeypatch):
         return get_var(var, snap, **options)
 
     monkeypatch.setattr(dd, "get_var", track_read)
+    bars = []
+    tqdm = tqdm_auto.tqdm
+
+    def track_bar(*args, **kwargs):
+        bar = tqdm(*args, **kwargs)
+        bars.append(bar)
+        return bar
+
+    monkeypatch.setattr(tqdm_auto, "tqdm", track_bar)
     output = dd.movie("va", 7, scan="x", every=2, figsize=(3, 3), dpi=50, cbar=False)
     assert reads == [slice(0, 3, 2)]
+    assert len(bars) == 1
+    assert bars[0].unit == "frame" and bars[0].n == bars[0].total == 2
     progress = capsys.readouterr().err
     assert "Preparing va scan" in progress
     assert "Encoding" in progress and "2/2" in progress

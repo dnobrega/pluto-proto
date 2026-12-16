@@ -7,7 +7,6 @@ from tempfile import TemporaryFile, gettempdir
 
 import numpy as np
 
-from ._progress import progress_items
 from .mesh import AXES
 from .plotting import _region
 from .registry import canonical
@@ -35,7 +34,7 @@ def _scan_region(data, var, snap, axis, selectors, options):
 
 
 @contextmanager
-def prepare_scan(data, var, snap, axis, frames, selectors, options, *, progress):
+def prepare_scan(data, var, snap, axis, frames, selectors, options, *, progress=None):
     """Return a frame reader using RAM for small scans and scratch space for large ones."""
     # Z cuts are already contiguous in PLUTO's X-fastest layout.
     if axis == 2 or len(frames) < 2:
@@ -65,27 +64,25 @@ def prepare_scan(data, var, snap, axis, frames, selectors, options, *, progress)
 
     def populate(write):
         levels = range(vertical.start, vertical.stop, block_height)
-        with progress_items(
-            levels,
-            enabled=progress,
-            total=len(levels),
-            desc=f"Preparing {var} scan",
-            unit="slab",
-        ) as slabs:
-            for start in slabs:
-                stop = min(start + block_height, vertical.stop)
-                values = data.get_var(
-                    var,
-                    snap,
-                    **selectors,
-                    iz=slice(start, stop),
-                    units=units,
-                    centered=centered,
-                )
-                # On disk each frame is a contiguous YX array, ready for Matplotlib.
-                write(
-                    start - vertical.start, np.moveaxis(values, axis, 0).swapaxes(1, 2)
-                )
+        slabs = (
+            levels
+            if progress is None
+            else progress(
+                levels, total=len(levels), desc=f"Preparing {var} scan", unit="slab"
+            )
+        )
+        for start in slabs:
+            stop = min(start + block_height, vertical.stop)
+            values = data.get_var(
+                var,
+                snap,
+                **selectors,
+                iz=slice(start, stop),
+                units=units,
+                centered=centered,
+            )
+            # On disk each frame is a contiguous YX array, ready for Matplotlib.
+            write(start - vertical.start, np.moveaxis(values, axis, 0).swapaxes(1, 2))
 
     size = count * bytes_per_plane
     if size <= budget:
