@@ -90,6 +90,38 @@ def test_bifrost_los_style_matches_its_cropped_integration(tmp_path):
     plt.close(fig)
 
 
+def test_publication_units_in_metadata_and_colorbars(tmp_path):
+    pytest.importorskip("matplotlib")
+    from matplotlib import pyplot as plt
+
+    fields, _, _ = rectangular_fields()
+    write_grid(tmp_path, EDGES, 3)
+    write_snapshot(tmp_path, fields)
+    dd = PlutoData(tmp_path, config=CONFIG)
+    assert dd.get_unit_type("uz") == "speed"
+    assert dd.get_units("uz") == "km/s"
+    speed = r"$\mathrm{km}\,\mathrm{s}^{-1}$"
+    local = r"$\mathrm{DN}\,\mathrm{cm}^{-1}\,\mathrm{s}^{-1}\,\mathrm{pix}^{-1}$"
+    los = r"$\mathrm{DN}\,\mathrm{s}^{-1}\,\mathrm{pix}^{-1}$"
+    assert dd.info("uz", latex=True)["units"] == speed
+    assert dd.get_units("aia193", latex=True) == local
+    assert dd.get_units("aia193", latex=True, integrated=True) == los
+    assert dd.get_units("rho", latex=True, integrated=True, units="cgs") == (
+        r"$\mathrm{g}\,\mathrm{cm}^{-2}$"
+    )
+    for var, selectors, units in (
+        ("uz", {"iz": 0}, speed),
+        ("aia193", {"iz": 0}, local),
+        ("aia193", {"los": "z"}, los),
+    ):
+        fig, _, _ = dd.plot(var, 7, **selectors)
+        try:
+            assert fig.axes[1].get_xlabel().endswith(f"({units})")
+            fig.canvas.draw()
+        finally:
+            plt.close(fig)
+
+
 def test_bifrost_mhd_quantities_and_optional_native_fields(tmp_path):
     write_grid(tmp_path, EDGES, 3)
     shape = (4, 3, 2)

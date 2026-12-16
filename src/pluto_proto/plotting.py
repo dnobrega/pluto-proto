@@ -288,14 +288,15 @@ def plot(
         fig = ax.figure
     horizontal, vertical = (i for i in range(3) if i != plane.axis)
     label = latex_varname(reference_name(plane.name))
-    unit = data.get_units(var, snap=plane.snapshot.number, units=plane.units)
+    unit = data.get_units(
+        var,
+        snap=plane.snapshot.number,
+        units=plane.units,
+        latex=True,
+        integrated=los is not None,
+    )
     if los is not None:
         label = rf"$\int {label[1:-1]}\,\mathrm{{d}}{los}$"
-        unit = (
-            "DN/s/pix"
-            if plane.spec.unit == "emissivity"
-            else f"({unit}) × {unit_label('length', plane.units)}"
-        )
     image = ax.pcolormesh(*plane.edges, plane.values.T, shading="flat", **image_options)
     length = unit_label("length", coord_units)
     ax.set(

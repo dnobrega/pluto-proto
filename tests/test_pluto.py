@@ -314,6 +314,32 @@ def test_bundled_instrument_responses(tmp_path):
         assert emissivity.max() > 0.0
 
 
+def test_coordinate_selectors_and_nonuniform_spacing(tmp_path):
+    fields, centers, _ = rectangular_fields()
+    write_grid(tmp_path, EDGES, 3)
+    write_snapshot(tmp_path, fields)
+    dd = PlutoData(tmp_path, config=CONFIG)
+    x, y, z = dd.get_grid(ix=[2, 0], y=0.875, iz=slice(None, None, -1), method="linear")
+    np.testing.assert_array_equal(x, centers[0][[2, 0]])
+    assert y == 0.875
+    np.testing.assert_array_equal(z, centers[2][::-1])
+    assert dd.get_x(x=1.0e8, coord_units="cgs", units="cgs") == 1.0e8
+    np.testing.assert_array_equal(dd.get_zf(iz=[-1, 0]), EDGES[2][[-1, 0]])
+    for axis, name in enumerate("xyz"):
+        local = getattr(dd, f"get_d{name}1d")
+        mean = getattr(dd, f"get_d{name}")
+        np.testing.assert_allclose(local(), np.gradient(centers[axis]))
+        np.testing.assert_array_equal(local(cell_width=True), np.diff(EDGES[axis]))
+        assert mean(cell_width=True) == np.mean(np.diff(EDGES[axis]))
+    with pytest.raises(ValueError, match="either physical coordinates or indices"):
+        dd.get_x(x=0.0, ix=0)
+    np.testing.assert_array_equal(
+        dd.get_var("bx1s", 7, center=True), dd.get_var("bx1s", 7, centered=True)
+    )
+    with pytest.raises(ValueError, match="must agree"):
+        dd.get_var("bx1s", 7, center=True, centered=False)
+
+
 @pytest.mark.parametrize("engine", ["numpy", "numba"])
 def test_response_height_mask(tmp_path, engine):
     if engine == "numba":

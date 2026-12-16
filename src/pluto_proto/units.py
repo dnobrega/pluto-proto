@@ -56,7 +56,7 @@ _UNITS = {
 _SYSTEMS = ("cgs", "solar", "si")
 
 
-def unit_label(kind, system):
+def _plain_unit(kind, system):
     if system == "code":
         return (
             "K"
@@ -74,6 +74,43 @@ def unit_label(kind, system):
     if system not in _SYSTEMS:
         raise ValueError(f"Unknown unit system {system!r}")
     return _UNITS[kind][_SYSTEMS.index(system)][1]
+
+
+def unit_label(kind, system, *, latex=False, integrated=False):
+    """Format local and LOS-integrated units using the same conversion metadata."""
+    plain = system if kind is None else _plain_unit(kind, system)
+    if integrated and kind == "emissivity":
+        plain = "DN/s/pix"
+    if not latex:
+        if integrated and kind != "emissivity":
+            return f"({plain}) × {_plain_unit('length', system)}"
+        return plain
+
+    denominator = False
+    powers = {}
+    superscripts = "⁻⁰¹²³⁴⁵⁶⁷⁸⁹"
+    digits = str.maketrans(superscripts, "-0123456789")
+    for token in plain.replace("/", " / ").split():
+        if token == "/":
+            denominator = True
+            continue
+        if token == "1":
+            continue
+        symbol = token.rstrip(superscripts)
+        exponent = int(token[len(symbol) :].translate(digits) or "1")
+        powers[symbol] = powers.get(symbol, 0) + (
+            -exponent if denominator else exponent
+        )
+    if integrated and kind != "emissivity":
+        length = _plain_unit("length", system)
+        powers[length] = powers.get(length, 0) + 1
+    parts = [
+        (rf"\mathrm{{{symbol}}}" if symbol != "deg" else r"{}^\circ")
+        + (f"^{{{power}}}" if power != 1 else "")
+        for symbol, power in powers.items()
+        if power
+    ]
+    return "$" + r"\,".join(parts) + "$" if parts else "1"
 
 
 @dataclass(frozen=True)

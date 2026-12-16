@@ -87,6 +87,16 @@ The constructor can infer literal unit macros and `EOS` from a local `definition
 
 ## Precision and topology
 
+The coordinate accessors and `get_grid()` accept the same physical and index selectors as `get_var()`. Coordinates returned by default are in Mm. `coord_units` controls the units of physical selectors and `units` controls the returned coordinates.
+
+```python
+x, y, z = dd.get_grid(x=slice(-20, 20), iy=0, iz=slice(None, None, 2))
+dz_center = dd.get_dz1d(iz=slice(0, 10))
+dz_cell = dd.get_dz1d(cell_width=True)
+```
+
+`get_dx1d()`, `get_dy1d()`, and `get_dz1d()` give local center spacings. Use `cell_width=True` for face-to-face widths. `get_dx()`, `get_dy()`, and `get_dz()` return the arithmetic means of the selected spacings or widths.
+
 - Materialized `get_var()` outputs default to `float32`. `dtype="float64"` requests a double-precision result. `dtype="native"` returns a read-only basic view of a stored field in its storage units. `out=` accepts a writable destination of the selected shape and dtype, including mapped `.npy` arrays.
 - `b_x`, `b_y`, `b_z` refer to centers. `b_x_face`, `b_y_face`, `b_z_face` retain the corresponding `N+1` face axis. `centered=True` averages the two bounding native faces when the requested field lives on faces. `get_xf()`, `get_yf()`, and `get_zf()` return actual cell edges.
 - `divb` is the finite-volume `divb_ct` of the native face field. `divb_center`, `divu`, `curlb_x/y/z` and `vorticity` use pointwise differences on the actual mesh. Near a nonperiodic physical boundary, the diagnostic uses a unilateral stencil. Internal cuts and tiles keep their true neighbours. CT subtracts the original face values in double precision before casting the result.
@@ -97,6 +107,8 @@ The constructor can infer literal unit macros and `EOS` from a local `definition
 PLUTO Proto includes the **seven SDO/AIA EUV channels, Solar Orbiter/EUI HRI 174 Å, and nine Hinode/XRT filters** from Bifrost Proto 0.1.47. The tables load automatically and `dd.response_info("aia193")` returns the calibration metadata. The [instrument response resources](src/pluto_proto/resources/instrument_responses/) describe the table format. The [third-party notices](THIRD_PARTY_NOTICES.md) document the sources and attribution.
 
 Local emissivity is `ne * nH * response` in DN cm⁻¹ s⁻¹ pix⁻¹. LOS integration gives DN s⁻¹ pix⁻¹. An existing `response_dir` setting can still override the bundled calibration.
+
+Plots and movies use LaTeX-style Matplotlib labels with upright unit symbols and superscripts. For custom figures and tables, use `dd.get_units("uz", latex=True)` or `dd.info("uz", latex=True)["units"]`. For a LOS-integrated label, use `dd.get_units("aia193", latex=True, integrated=True)`. The default `get_units()` output is plain text.
 
 To reproduce Bifrost Proto's coronal synthesis mask, add these top-level keys to `pluto-proto.toml`, before any TOML sections.
 

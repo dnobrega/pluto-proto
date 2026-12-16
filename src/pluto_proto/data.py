@@ -94,29 +94,116 @@ class PlutoData:
         values = (self.mesh.faces if faces else self.mesh.centers)[axis]
         return values * scale  # Always a new array, so callers can modify it.
 
-    def get_x(self, *, units="solar"):
-        return self._coordinate(0, faces=False, units=units)
+    def _axis_values(
+        self,
+        axis,
+        physical,
+        indexed,
+        *,
+        faces=False,
+        units="solar",
+        coord_units="solar",
+        method="nearest",
+        spacing=False,
+        cell_width=False,
+    ):
+        if method not in ("nearest", "linear"):
+            raise ValueError("method must be 'nearest' or 'linear'")
+        edges = self.mesh.faces[axis]
+        positions = edges if faces else self.mesh.centers[axis]
+        values = positions
+        if spacing:
+            values = (
+                self.mesh.widths[axis]
+                if cell_width
+                else np.gradient(positions)
+                if positions.size > 1
+                else np.zeros_like(positions)
+            )
+        if physical is not None or indexed is not None:
+            to_code = from_code = 1.0
+            if physical is not None:
+                to_code = self.config.units.convert("length", coord_units, "code")
+                from_code = self.config.units.convert("length", "code", coord_units)
+            samples = Samples.build(
+                physical, indexed, positions, edges, method, to_code, from_code
+            )
+            result = values[samples.lower]
+            if samples.upper is not None:
+                result += samples.weight * (values[samples.upper] - result)
+            values = result[0] if samples.scalar else result
+        return values * self.config.units.convert("length", "code", units)
 
-    def get_y(self, *, units="solar"):
-        return self._coordinate(1, faces=False, units=units)
+    def get_x(self, *, x=None, ix=None, **options):
+        return self._axis_values(0, x, ix, **options)
 
-    def get_z(self, *, units="solar"):
-        return self._coordinate(2, faces=False, units=units)
+    def get_y(self, *, y=None, iy=None, **options):
+        return self._axis_values(1, y, iy, **options)
 
-    def get_xf(self, *, units="solar"):
-        return self._coordinate(0, faces=True, units=units)
+    def get_z(self, *, z=None, iz=None, **options):
+        return self._axis_values(2, z, iz, **options)
 
-    def get_yf(self, *, units="solar"):
-        return self._coordinate(1, faces=True, units=units)
+    def get_xf(self, *, x=None, ix=None, **options):
+        return self._axis_values(0, x, ix, faces=True, **options)
 
-    def get_zf(self, *, units="solar"):
-        return self._coordinate(2, faces=True, units=units)
+    def get_yf(self, *, y=None, iy=None, **options):
+        return self._axis_values(1, y, iy, faces=True, **options)
 
-    def get_grid(self, *, location="center", units="solar"):
+    def get_zf(self, *, z=None, iz=None, **options):
+        return self._axis_values(2, z, iz, faces=True, **options)
+
+    def get_grid(
+        self,
+        *,
+        location="center",
+        units="solar",
+        coord_units="solar",
+        method="nearest",
+        x=None,
+        y=None,
+        z=None,
+        ix=None,
+        iy=None,
+        iz=None,
+    ):
+        """Return the three coordinate axes using get_var-style selectors."""
         normal = location_axis(location)
         return tuple(
-            self._coordinate(i, faces=i == normal, units=units) for i in range(3)
+            self._axis_values(
+                i,
+                physical,
+                indexed,
+                faces=i == normal,
+                units=units,
+                coord_units=coord_units,
+                method=method,
+            )
+            for i, (physical, indexed) in enumerate(zip((x, y, z), (ix, iy, iz)))
         )
+
+    def get_dx1d(self, *, x=None, ix=None, cell_width=False, **options):
+        return self._axis_values(
+            0, x, ix, spacing=True, cell_width=cell_width, **options
+        )
+
+    def get_dy1d(self, *, y=None, iy=None, cell_width=False, **options):
+        return self._axis_values(
+            1, y, iy, spacing=True, cell_width=cell_width, **options
+        )
+
+    def get_dz1d(self, *, z=None, iz=None, cell_width=False, **options):
+        return self._axis_values(
+            2, z, iz, spacing=True, cell_width=cell_width, **options
+        )
+
+    def get_dx(self, **options):
+        return float(np.mean(self.get_dx1d(**options)))
+
+    def get_dy(self, **options):
+        return float(np.mean(self.get_dy1d(**options)))
+
+    def get_dz(self, **options):
+        return float(np.mean(self.get_dz1d(**options)))
 
     def get_t(self, snap, *, units="solar"):
         return self._snapshot(snap).time * self.config.units.convert(
@@ -171,7 +258,15 @@ class PlutoData:
         snapshot = self._snapshot(snap)
         return self._spec(canonical(var, snapshot.blocks), snapshot).location
 
-    def get_units(self, var, *, snap=None, units="solar"):
+    def get_unit_type(self, var, snap=None):
+        """Return the registered unit category, or None for an unregistered field."""
+        snapshot = self._snapshot(snap)
+        return self._spec(canonical(var, snapshot.blocks), snapshot).unit
+
+    def get_units(
+        self, var, *, snap=None, units="solar", latex=False, integrated=False
+    ):
+        """Return a plain or LaTeX unit label for a field or its LOS integral."""
         snapshot = self._snapshot(snap)
         spec = self._spec(canonical(var, snapshot.blocks), snapshot)
         if spec.unit is None:
@@ -180,10 +275,9 @@ class PlutoData:
                 raise ValueError(
                     f"The units of {var!r} are unknown; use units={storage!r}"
                 )
-            return storage
-        return unit_label(spec.unit, units)
+        return unit_label(spec.unit, units, latex=latex, integrated=integrated)
 
-    def info(self, var, snap=None, *, units=None):
+    def info(self, var, snap=None, *, units=None, latex=False):
         snapshot = self._snapshot(snap)
         name = canonical(var, snapshot.blocks)
         spec = self._spec(name, snapshot)
@@ -213,7 +307,9 @@ class PlutoData:
             "location": spec.location,
             "shape": self.mesh.location_shape(spec.location),
             "source": source,
-            "units": self.get_units(name, snap=snapshot.number, units=units),
+            "units": self.get_units(
+                name, snap=snapshot.number, units=units, latex=latex
+            ),
             "storage_dtype": raw.dtype.str if raw is not None else None,
             "calculation_dtype": "float64"
             if raw is None and not spec.stored_only
@@ -269,11 +365,16 @@ class PlutoData:
         coord_units="solar",
         dtype="float32",
         method="nearest",
-        centered=False,
+        centered=None,
+        center=None,
         out=None,
     ):
         """Read a field, cut or ROI in (x, y, z) order. Scalars remove their axes."""
         snapshot = self._snapshot(snap)
+        if center is not None:
+            if centered is not None and centered != center:
+                raise ValueError("center and centered must agree")
+            centered = center
         field = canonical(var, snapshot.blocks)
         spec = self._spec(field, snapshot)
         normal = location_axis(spec.location) if centered else None
