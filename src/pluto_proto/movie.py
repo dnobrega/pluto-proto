@@ -237,10 +237,12 @@ def movie(
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         raise RuntimeError("FFmpeg with libx264 is required to create MP4 movies")
-    if scan is None:
-        (x, y, z), (ix, iy, iz) = default_cut(data, (x, y, z), (ix, iy, iz), los)
-    selectors = {"x": x, "y": y, "z": z, "ix": ix, "iy": iy, "iz": iz}
     coord_units = options.get("coord_units", "solar")
+    if scan is None:
+        (x, y, z), (ix, iy, iz) = default_cut(
+            data, (x, y, z), (ix, iy, iz), los, coord_units
+        )
+    selectors = {"x": x, "y": y, "z": z, "ix": ix, "iy": iy, "iz": iz}
     scale = megametres(data, coord_units)
     read_options = {
         key: options[key]

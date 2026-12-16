@@ -4,7 +4,7 @@ import numpy as np
 
 from .custom import evaluate
 from .io.binary import SnapshotMaps
-from .mesh import AXES
+from .mesh import AXES, location_axis
 from .mhd import MHD_RECIPES, total_poynting
 from .operators import derivative, divergence_ct, face_box
 from .registry import ABSOLUTE_SOURCES, QUANTITIES, canonical
@@ -36,10 +36,25 @@ class Evaluation:
                 return name
         return None
 
+    def source(self, name, box):
+        """Return a quantity with the unit system of its values.
+
+        Stored fields are returned as they are, without converting them.
+        """
+        raw = self.raw(self.spec(name).raw)
+        if raw is not None:
+            return self.maps.field(raw)[box], self.storage
+        return self.value(name, box), "code"
+
     def value(self, name, box):
+        """Evaluate a quantity in code units, at cell centers unless it is a face field."""
         spec = self.spec(name)
         raw = self.raw(spec.raw)
         if raw is not None:
+            normal = location_axis(self.snapshot.blocks[raw].location)
+            if normal is not None and not name.endswith("_face"):
+                # The user registered a center quantity from a face field.
+                return self.center_faces(normal, box)
             source = self.maps.field(raw)[box]
             scale = self.config.units.convert(spec.unit, self.storage, "code")
             return (
@@ -108,16 +123,18 @@ class Evaluation:
 
     def temperature(self, box):
         self.config.require_ideal("mu")
-        rho_name, pressure_name = self.raw(("rho",)), self.raw(("prs",))
-        if rho_name is None or pressure_name is None:
+        if not self.provided("r") or not self.provided("pg"):
             raise KeyError(
                 "Gas temperature requires rho and prs or a stored temperature"
             )
-        rho = self.maps.field(rho_name)[box]
-        pressure = self.maps.field(pressure_name)[box]
+        rho, rho_units = self.source("r", box)
+        pressure, pressure_units = self.source("pg", box)
         factor = self.config.mu * ATOMIC_MASS / BOLTZMANN
-        if self.storage == "code":
+        if rho_units == pressure_units == "code":
             factor *= self.config.units._need("velocity") ** 2
+        else:
+            factor *= self.config.units.convert("pressure", pressure_units, "cgs")
+            factor /= self.config.units.convert("density", rho_units, "cgs")
         with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
             result = np.divide(pressure, rho, dtype=np.float64)
             np.multiply(result, factor, out=result)
@@ -126,12 +143,12 @@ class Evaluation:
 
     def number_density(self, name, box):
         ne, nh = self.config.ionized_factors()
-        density = self.raw(("rho",))
-        if density is None:
+        if not self.provided("r"):
             raise KeyError("Number densities require rho or stored ne/nh")
-        factor = self.config.units.convert("density", self.storage, "cgs")
+        density, units = self.source("r", box)
+        factor = self.config.units.convert("density", units, "cgs")
         factor *= ne if name == "ne" else nh
-        return np.multiply(self.maps.field(density)[box], factor, dtype=np.float64)
+        return np.multiply(density, factor, dtype=np.float64)
 
     def _component_available(self, field, axis):
         return self.provided(f"{field}_{AXES[axis]}") or (

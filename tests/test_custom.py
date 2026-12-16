@@ -2,12 +2,14 @@
 
 import shutil
 from dataclasses import replace
+from math import prod
 
 import numpy as np
 import pytest
 from test_pluto import CONFIG, write_grid, write_snapshot
 
 from pluto_proto import PlutoData
+from pluto_proto.selection import Samples, Selection, box_shape
 
 STRETCHED = tuple(
     np.r_[start, start + np.cumsum(np.geomspace(0.2, 1.0, n))]
@@ -227,6 +229,134 @@ def test_recipes_replace_official_quantities(tmp_path):
         )
 
 
+@pytest.mark.parametrize("storage", ["code", "cgs"])
+@pytest.mark.parametrize("name,field", [("pg", "prs"), ("r", "rho")])
+def test_registered_fields_reach_every_derived_quantity(tmp_path, storage, name, field):
+    """Registering a stored field equals writing it as the official one."""
+    _, fields = make_run(tmp_path)
+    changed = fields[field] * (1.5 + 0.5 * np.sin(fields["tr1"]))
+    options = {"storage_units": {"dbl": storage}}
+    registered, expected = tmp_path / "registered", tmp_path / "expected"
+    registered.mkdir()
+    expected.mkdir()
+    dd, _ = make_run(registered, extra=[("user", changed)], **options)
+    reference, _ = make_run(expected, extra=[(field, changed)], **options)
+    dd.register_variable(name, storage_name="user")
+    compared = 0
+    for variable in reference.variables():
+        try:
+            values = reference.get_var(variable, 7, dtype="float64", centered=True)
+        except (KeyError, ValueError, FileNotFoundError):
+            continue
+        np.testing.assert_allclose(
+            dd.get_var(variable, 7, dtype="float64", centered=True),
+            values,
+            rtol=1e-12,
+            err_msg=variable,
+        )
+        compared += 1
+    assert compared > 100
+    np.testing.assert_allclose(
+        dd.integrate_los("aia193", 7), reference.integrate_los("aia193", 7)
+    )
+
+    # A recipe does the same where the pressure or density is not stored.
+    recipe = tmp_path / "recipe"
+    recipe.mkdir()
+    absent = {key: value for key, value in fields.items() if key != field}
+    write_grid(recipe, STRETCHED, 3)
+    write_snapshot(recipe, {**absent, "user": changed})
+    dd = PlutoData(recipe, config=reference.config)
+    with pytest.raises(KeyError):
+        dd.get_var("tg", 7)
+    dd.register_variable(
+        "copy", storage_name="user", unit_type=reference.get_unit_type(name)
+    )
+    dd.register_variable(name)(lambda f: f("copy"))
+    for variable in ("tg", "cs"):
+        np.testing.assert_allclose(
+            dd.get_var(variable, 7, dtype="float64"),
+            reference.get_var(variable, 7, dtype="float64"),
+            rtol=1e-12,
+        )
+
+
+def test_center_quantity_registered_from_faces(tmp_path):
+    """Derived quantities use the average of the faces, not the faces."""
+    edges = STRETCHED
+    y, z = (0.5 * (axis[1:] + axis[:-1]) for axis in edges[1:])
+    face = 3.0 * np.sin(2.0 * edges[0])[:, None, None] + y[:, None] * np.ones_like(z)
+    center = 0.5 * (face[1:] + face[:-1])
+    (tmp_path / "wrong").mkdir()
+    (tmp_path / "right").mkdir()
+    dd, _ = make_run(tmp_path / "wrong", extra=[("Bx1s", face), ("Bx1", 0.0 * center)])
+    reference, _ = make_run(tmp_path / "right", extra=[("Bx1s", face), ("Bx1", center)])
+    dd.register_variable("b_x", storage_name="Bx1s")
+    np.testing.assert_allclose(dd.get_var("b_x", 7), dd.get_var("b_x_face", 7))
+    for variable in reference.variables():
+        try:
+            values = reference.get_var(variable, 7, dtype="float64", centered=True)
+        except (KeyError, ValueError, FileNotFoundError):
+            continue
+        np.testing.assert_allclose(
+            dd.get_var(variable, 7, dtype="float64", centered=True),
+            values,
+            rtol=1e-10,
+            atol=1e-10 * np.nanmax(np.abs(values)),
+            err_msg=variable,
+        )
+
+
+def test_sparse_uniform_samples_read_only_their_neighbours(tmp_path):
+    positions = np.cumsum(np.geomspace(1.0, 2.0, 640))
+    limit = 2**20
+    for indices, blocks in (
+        (np.array([0, 1, 639]), 8),
+        (np.arange(0, 640, 64), 1),
+        (np.arange(639, -1, -71), 1),
+    ):
+        samples = Samples(indices, False).uniform(positions)[0]
+        assert samples.upper is not None
+        boxes = [box for _, box in Selection((samples,) * 3).chunks(limit)]
+        assert len(boxes) <= blocks
+        assert max(prod(box_shape(box)) for box in boxes) <= limit
+
+    # Strided boxes give the same values, also for recipes with derivatives.
+    dd, _ = make_run(tmp_path)
+    selections = {"ix": [0, 1, 8], "iy": slice(None, None, 3), "iz": [6, 4, 0]}
+    for variable in ("tg", "j_x", "theta_jb", "lf_z"):
+        native = dd.get_var(variable, 7, dtype="float64", **selections)
+        for axis, (key, old) in enumerate(
+            zip(selections, dd.get_grid(**selections, units="code"))
+        ):
+            native = np.apply_along_axis(
+                lambda line, old=old: np.interp(
+                    np.linspace(old[0], old[-1], old.size) * np.sign(old[-1] - old[0]),
+                    old * np.sign(old[-1] - old[0]),
+                    line,
+                ),
+                axis,
+                native,
+            )
+        for memory in (256, 2048, 2**26):
+            dd._memory = memory
+            np.testing.assert_allclose(
+                dd.get_var(variable, 7, dtype="float64", uniform=True, **selections),
+                native,
+                rtol=1e-10,
+                atol=1e-10 * np.abs(native).max(),
+            )
+
+
+def test_nan_limits_are_rejected(tmp_path):
+    dd, _ = make_run(tmp_path)
+    for section in (slice(None, np.nan), slice(np.nan, None), slice(np.nan, 1.0)):
+        for call in (dd.get_x, lambda x: dd.get_var("rho", 7, x=x)):
+            with pytest.raises(ValueError, match="NaN"):
+                call(x=section)
+    assert dd.get_x(x=slice(-np.inf, np.inf)).size == dd.shape[0]
+
+
 def test_two_dimensional_runs_need_no_cut(tmp_path):
     plt = pytest.importorskip("matplotlib.pyplot")
     plt.switch_backend("Agg")
@@ -241,6 +371,16 @@ def test_two_dimensional_runs_need_no_cut(tmp_path):
         "tg_0007_XY_x=-1.00-1.00.png",
     ]
     plt.close("all")
+    # A slice along the inactive axis is only valid if it contains the plane.
+    dd.plot("tg", 7, z=slice(0, 1))
+    dd.plot("tg", 7, iz=slice(None))
+    plt.close("all")
+    for options in ({"z": slice(50, 60)}, {"iz": slice(5, 9)}):
+        with pytest.raises(ValueError, match="select"):
+            dd.plot("tg", 7, **options)
+        if shutil.which("ffmpeg"):
+            with pytest.raises(ValueError, match="select"):
+                dd.movie("tg", [7], progress=False, **options)
     if shutil.which("ffmpeg"):
         path = dd.movie("tg", [7], progress=False, dpi=40)
         assert path.name == "tg_0007_0007_0001_XY.mp4"

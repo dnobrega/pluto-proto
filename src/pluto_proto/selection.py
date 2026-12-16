@@ -50,6 +50,8 @@ def physical_range(positions, section):
     """Return the index range of the samples in a closed interval, as in Bifrost."""
     low = positions[0] if section.start is None else section.start
     high = positions[-1] if section.stop is None else section.stop
+    if np.isnan(low) or np.isnan(high):
+        raise ValueError(f"Physical slice {section!r} has a NaN limit")
     if high < low:
         low, high = high, low
     start = int(np.searchsorted(positions, low, side="left"))
@@ -166,12 +168,18 @@ class Samples:
         return None if self.upper is not None else _basic(self.lower)
 
     def bounds(self, chunk):
-        li = self.lower[chunk]
-        ri = li if self.upper is None else self.upper[chunk]
-        return slice(int(min(li.min(), ri.min())), int(max(li.max(), ri.max())) + 1)
+        """Return the slice with the needed cells, skipping regular gaps between them."""
+        cells = self.lower[chunk]
+        if self.upper is not None:
+            cells = np.concatenate((cells, self.upper[chunk]))
+        start = int(cells.min())
+        # Distant neighbours would otherwise require every cell between them.
+        step = int(np.gcd.reduce(cells - start)) or 1
+        return slice(start, int(cells.max()) + 1, step)
 
-    def apply(self, array, axis, offset, chunk):
-        left = self.lower[chunk] - offset
+    def apply(self, array, axis, box, chunk):
+        """Interpolate an array evaluated on ``box``, as returned by ``bounds``."""
+        left = (self.lower[chunk] - box.start) // (box.step or 1)
         key = _basic(left)
         if key is not None:
             roi = [slice(None)] * 3
@@ -181,7 +189,7 @@ class Samples:
             cropped = np.take(array, left, axis=axis)
         if self.upper is None:
             return cropped
-        right = self.upper[chunk] - offset
+        right = (self.upper[chunk] - box.start) // (box.step or 1)
         if np.array_equal(left, right):
             return cropped
         weight_shape = [1, 1, 1]
@@ -283,5 +291,5 @@ class Selection:
         if self._strided:
             return values
         for axis, (samples, chunk, full) in enumerate(zip(self.axes, tile, bounds)):
-            values = samples.apply(values, axis, full.start, chunk)
+            values = samples.apply(values, axis, full, chunk)
         return values

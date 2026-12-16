@@ -83,8 +83,11 @@ def _projection_bounds(data, axis, physical, indexed, bounds, coord_units):
     return faces[start], faces[stop]
 
 
-def default_cut(data, physical, indexed, los):
-    """Select the only plane of a 2D run when no cut was requested."""
+def default_cut(data, physical, indexed, los, coord_units):
+    """Select the only plane of a 2D run when no cut was requested.
+
+    A slice along the inactive axis must contain that plane.
+    """
     physical, indexed = list(physical), list(indexed)
     single = [i for i, count in enumerate(data.shape) if count == 1]
     if (
@@ -94,7 +97,13 @@ def default_cut(data, physical, indexed, los):
             value is None or isinstance(value, slice) for value in physical + indexed
         )
     ):
-        physical[single[0]], indexed[single[0]] = None, 0
+        axis = single[0]
+        selection = data._selection("center", physical, indexed, "nearest", coord_units)
+        if not selection.full_shape[axis]:
+            raise ValueError(
+                f"{indexed[axis]!r} does not select the only {AXES[axis].upper()} plane"
+            )
+        physical[axis], indexed[axis] = None, 0
     return physical, indexed
 
 
@@ -103,7 +112,9 @@ def _uniform_plane(values, centers):
     uniform = []
     for axis, old in enumerate(centers):
         samples, new = Samples(np.arange(old.size), False).uniform(old)
-        mapped = samples.apply(values[..., None], axis, 0, slice(None))[..., 0]
+        mapped = samples.apply(values[..., None], axis, slice(0, None), slice(None))[
+            ..., 0
+        ]
         values = mapped.astype(values.dtype, copy=False)
         uniform.append(new)
     return values, tuple(uniform)
@@ -304,7 +315,9 @@ def plot(
         raise ValueError("Contours require a cut")
     if cbar and cbar_position not in ("top", "bottom", "left", "right"):
         raise ValueError("cbar_position must be top, bottom, left or right")
-    (x, y, z), (ix, iy, iz) = default_cut(data, (x, y, z), (ix, iy, iz), los)
+    (x, y, z), (ix, iy, iz) = default_cut(
+        data, (x, y, z), (ix, iy, iz), los, coord_units
+    )
     read_options = {
         "los": los,
         "x": x,
