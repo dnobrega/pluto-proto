@@ -29,6 +29,7 @@ pluto_proto = [
 ]
 
 [tool.pytest.ini_options]
+filterwarnings = ["ignore::pluto_proto.PlutoWarning"]  # See tests/test_notices.py.
 testpaths = ["tests"]
 pythonpath = ["src"]
 

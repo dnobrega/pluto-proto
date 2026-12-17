@@ -96,6 +96,23 @@ PLUTO Proto knows the variable names and aliases of Bifrost Proto. Some of them 
 | `tg`, `cs`, `e`, `ne`, `nh` | Ideal EOS and fully ionized H and He, unless exported or registered. |
 | `qjoule`, `qvisc`, `qthin`, `qspitz`, `qrad`, `qgenrad`, `tau500`, opacities and non-equilibrium populations | Exported by the run. |
 
+### Assumptions
+
+PLUTO Proto issues a `PlutoWarning`, once per `PlutoData` object, when one of these assumptions may not hold for the data you request:
+
+- **Full ionization.** `tg`, `ne`, `nh` and the quantities derived from them, synthetic observations included, use a constant `mu` with fully ionized H and He. The warning appears if the selection has cells below 2×10⁴ K, as in the photosphere and the chromosphere. Runs with another EOS should export these fields, or you can register recipes for them.
+- **Vertical along Z.** `hpg_grad`, the horizontal magnitudes such as `b_h`, `sp_ideal_emerg_z`, `sp_ideal_shear_z` and the height limit of synthetic observations take Z as the vertical. In 1D and 2D runs Z is inactive.
+
+To hide them once you have checked them:
+
+```python
+import warnings
+
+from pluto_proto import PlutoWarning
+
+warnings.filterwarnings("ignore", category=PlutoWarning)
+```
+
 ### Your own variables
 
 `register_variable()` gives units, a label and aliases to a field that PLUTO wrote, or defines a new quantity with a recipe. The registration lasts as long as `dd` and works in plots, movies and LOS integrals.

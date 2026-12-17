@@ -462,3 +462,11 @@ for _name, _source, _unit in (
         f"Constant-gamma {_source}",
         partial(_identity, source=_source),
     )
+
+# These take Z as the vertical direction.
+VERTICAL_RECIPES = {
+    "hpg_grad",
+    "sp_ideal_emerg_z",
+    "sp_ideal_shear_z",
+    *(name for name in MHD_RECIPES if name.endswith("_h")),
+}

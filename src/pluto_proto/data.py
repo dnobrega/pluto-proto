@@ -16,6 +16,7 @@ from .los import emissivity, integrate_los, response
 from .memo import Memo
 from .mesh import AXES, CartesianMesh, location_axis
 from .movie import movie
+from .notices import warn
 from .operators import derivative_stencil, face_stencil
 from .plotting import plot
 from .registry import (
@@ -91,6 +92,7 @@ class PlutoData:
         self._responses = {}
         self._registered, self._registered_aliases = {}, {}
         self._shared_memo = None
+        self._notified, self._quiet = set(), False
 
     @property
     def fdir(self):
@@ -136,6 +138,24 @@ class PlutoData:
         if status is not None:
             raise OSError(f"Snapshot {number} is incomplete: {status}")
         return record
+
+    def _pending(self, topic):
+        """Whether a warning can still be issued. Each one is given once per run."""
+        return not self._quiet and topic not in self._notified
+
+    def _notify(self, topic, message):
+        if self._pending(topic):
+            self._notified.add(topic)
+            warn(message)
+
+    def _notify_vertical(self, subject):
+        if self.mesh.dimensions < 3:
+            self._notify(
+                f"vertical {subject}",
+                f"{subject} takes Z as the vertical direction, but Z is inactive in "
+                f"this {self.mesh.dimensions}D run. If gravity is along another axis, "
+                "define your own quantity with register_variable()",
+            )
 
     def _metadata_snapshot(self, snap):
         """Return a snapshot to describe variables, empty if the run has none yet."""
@@ -615,6 +635,7 @@ class PlutoData:
         """Evaluate one cell, so missing fields and run metadata are detected."""
         ctx = Evaluation(self, snapshot)
         box = tuple(slice(n - 1, n) for n in self.mesh.location_shape(spec.location))
+        quiet, self._quiet = self._quiet, True  # Nothing is returned to the user.
         try:
             if name in QUANTITIES or name in self._registered:
                 ctx.native(name, spec.location, box)
@@ -622,6 +643,8 @@ class PlutoData:
                 self._local_response(name, ctx, box)
         except (KeyError, ValueError, FileNotFoundError):
             return False
+        finally:
+            self._quiet = quiet
         return True
 
     def info(self, var, snap=None, *, units=None, latex=False):
@@ -868,10 +891,18 @@ class PlutoData:
     def _is_response(name):
         return _RESPONSE.fullmatch(name) is not None
 
-    @cached_property
+    @property
     def _response_z_start(self):
         minimum = self.config.response_height_min
-        if minimum is None or self.mesh.dimensions < 3:
+        if minimum is None:
+            return 0
+        if self.mesh.dimensions < 3:
+            self._notify(
+                "response height",
+                "response_height_min is measured along Z, which is inactive in this "
+                f"{self.mesh.dimensions}D run, so plasma at any height can emit. Set "
+                "response_height_min = false to accept it",
+            )
             return 0
         # The sign of z needs no length scale, so the default works without one.
         z = self.get_z() if minimum else self.mesh.centers[2]

@@ -8,7 +8,8 @@ from .custom import evaluate
 from .io.binary import SnapshotMaps
 from .memo import Memo
 from .mesh import AXES, location_axis
-from .mhd import MHD_RECIPES, total_poynting
+from .mhd import MHD_RECIPES, VERTICAL_RECIPES, total_poynting
+from .notices import IONIZED_TEMPERATURE
 from .operators import derivative, divergence_ct, face_box, face_derivative
 from .registry import ABSOLUTE_SOURCES, QUANTITIES, canonical
 from .selection import box_shape
@@ -100,6 +101,8 @@ class Evaluation:
         if name in ABSOLUTE_SOURCES:
             return np.abs(self.value(canonical(ABSOLUTE_SOURCES[name]), box))
         if name in MHD_RECIPES:
+            if name in VERTICAL_RECIPES:
+                self.data._notify_vertical(f"{name!r}")
             return MHD_RECIPES[name][2](self, box)
         if name == "tg":
             return self.temperature(box)
@@ -170,12 +173,31 @@ class Evaluation:
             result = np.divide(pressure, rho, dtype=np.float64)
             np.multiply(result, factor, out=result)
         result[(rho <= 0.0) | (pressure <= 0.0) | ~np.isfinite(result)] = np.nan
+        self._check_ionization(lambda: result)
         return result
+
+    def _check_ionization(self, temperature):
+        """Warn once if a tile has cells too cold for the assumed full ionization."""
+        if not self.data._pending("ionization"):
+            return
+        try:
+            cold = np.any(temperature() < IONIZED_TEMPERATURE)
+        except (KeyError, ValueError):
+            cold = True  # Without a temperature there is no evidence that it holds.
+        if cold:
+            self.data._notify(
+                "ionization",
+                "PLUTO Proto assumes fully ionized H and He with a constant mu, which "
+                f"may not hold below {IONIZED_TEMPERATURE:g} K. This affects 'tg', "
+                "'ne', 'nh' and the quantities derived from them. If the run has "
+                "another EOS, export these fields or use register_variable()",
+            )
 
     def number_density(self, name, box):
         ne, nh = self.config.ionized_factors()
         if not self.provided("r"):
             raise KeyError("Number densities require rho or stored ne/nh")
+        self._check_ionization(lambda: self.value("tg", box))
         density, units = self.source("r", box)
         factor = self.config.units.convert("density", units, "cgs")
         factor *= ne if name == "ne" else nh
